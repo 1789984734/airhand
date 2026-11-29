@@ -201,6 +201,7 @@ const en: Record<MsgKey, Msg> = {
   "scale.fit": "Fit window",
   "scale.native": "Actual size (1:1)",
   "scale.zoomPercent": "Zoom {percent}%",
+  "scale.zoomScrollbar": "Zoom always uses scrollbars",
   "scale.scrollStyle": "Scroll style",
   "scroll.auto": "Auto scroll",
   "scroll.bar": "Scrollbar",

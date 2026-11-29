@@ -208,6 +208,7 @@ export default {
   "scale.fit": "适应窗口",
   "scale.native": "原始大小（1:1）",
   "scale.zoomPercent": "放大 {percent}%",
+  "scale.zoomScrollbar": "放大时始终使用滚动条",
   "scale.scrollStyle": "滚屏方式",
   "scroll.auto": "自动滚动",
   "scroll.bar": "滚动条",

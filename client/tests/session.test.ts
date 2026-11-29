@@ -347,6 +347,53 @@ test("720p 本地放大保留可见区域中心，不要求被控端改传 4K", 
   assert.equal(host.scrollTop, 0);
 });
 
+test("多屏本地放大：每一路按放大后的位置摆、相邻的正好接上；放大时不按窗口限制每一路的分辨率", () => {
+  const h = sessionHarness();
+  const s = h.session;
+  // 左边 1080p、右边 1280×1024，底边对齐
+  const displays = [
+    { index: 0, name: "A", x: 0, y: 0, width: 1920, height: 1080, primary: true },
+    { index: 1, name: "B", x: 1920, y: 56, width: 1280, height: 1024, primary: false },
+  ];
+  Object.assign(s, { sid: 7, scaleMode: "fit", zoom: 1, interactive: true, viewport: { w: 2880, h: 1080 }, emit() {}, releaseAll() {} });
+  s.onEvent({ type: "hello", hostname: "pc", os: "Windows", version: "1", displays, current: 0, shown: [0], maxStreams: 4,
+    codecs: ["h264"], platform: "windows", touch: false, actions: [] });
+  s.setAllDisplays(true);
+  s.onEvent({ type: "displays", displays, current: 0, shown: [0, 1] });
+  s.hostEl = { getBoundingClientRect: () => ({ width: 2880, height: 1080 }), classList: { toggle() {} } };
+  s.frames = [{ w: 1920, h: 1080 }, { w: 1280, h: 1024 }];
+  s.applyCursor = () => {};
+
+  s.setScaleMode("native", 1.5);
+  assert.equal(s.screen.style.width, "4800px");
+  assert.equal(s.screen.style.height, "1620px");
+  const [a, b] = s.canvases.map((c: any) => plain(c.getBoundingClientRect()));
+  assert.deepEqual(a, { left: 0, top: 0, width: 2880, height: 1620 });
+  assert.deepEqual(b, { left: 2880, top: 84, width: 1920, height: 1536 });
+  assert.deepEqual(plain(s.wantedView()), [{ display: 0, maxShort: 0 }, { display: 1, maxShort: 0 }]);
+
+  // 回到适应窗口：缩进窗口里，又按显示区域限制分辨率
+  s.setScaleMode("fit");
+  assert.equal(s.screen.style.width, "2880px");
+  assert.ok(s.wantedView().every((v: any) => v.maxShort > 0));
+});
+
+test("本地放大的倍率夹在 1 和最大一档之间，不是数的当 1，适应窗口时不放大", () => {
+  const s = sessionHarness().session;
+  Object.assign(s, { scaleMode: "fit", zoom: 1, interactive: true, hostEl: null });
+  const state = () => [s.scaleMode, s.zoom];
+  s.setScaleMode("native", 99);
+  assert.deepEqual(state(), ["native", 4]);
+  s.setScaleMode("native", NaN);
+  assert.deepEqual(state(), ["native", 1]);
+  s.setScaleMode("native", 2);
+  s.setScaleMode("native", 0.2);
+  assert.deepEqual(state(), ["native", 1]);
+  s.setScaleMode("native", 3);
+  s.setScaleMode("fit", 3);
+  assert.deepEqual(state(), ["fit", 1]);
+});
+
 const granted = { sid: 7, resume: [9], hostName: "host", hostOs: "Windows", hostKey: "ab".repeat(32), safety: "123-456" };
 
 test("开始时的画质和要不要声音在连接选项里（对方在握手里就知道），连上之后不再另外发", async () => {

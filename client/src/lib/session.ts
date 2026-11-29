@@ -63,6 +63,9 @@ import { ViewScroll } from "./scroll-style";
 export type SessionState = "connecting" | "live" | "reconnecting" | "waiting" | "closed";
 export type ScaleMode = "fit" | "native";
 export const SCALE_MODES: ScaleMode[] = ["fit", "native"];
+/** 本地放大的倍率（原始大小的几倍，显示方式菜单里列的几档）：只放大控制端已收到的画面，不改变被控端的分辨率 */
+export const ZOOM_LEVELS = [1.5, 2, 2.5, 3, 3.5, 4] as const;
+const MAX_ZOOM = ZOOM_LEVELS[ZOOM_LEVELS.length - 1];
 
 export interface Stats {
   fps: number;
@@ -881,7 +884,7 @@ export class RemoteSession {
   }
 
   setScaleMode(m: ScaleMode, zoom = 1) {
-    const nextZoom = m === "native" && Number.isFinite(zoom) ? Math.max(1, Math.min(4, zoom)) : 1;
+    const nextZoom = m === "native" && Number.isFinite(zoom) ? Math.max(1, Math.min(MAX_ZOOM, zoom)) : 1;
     if (this.scaleMode === m && this.zoom === nextZoom) return;
     const host = this.hostEl;
     const beforeHost = host?.getBoundingClientRect();
@@ -963,18 +966,9 @@ export class RemoteSession {
       snap = size.exact || renderPlan(fw, fh, area, enhance).enhance;
       this.sendLayout(m, area, enhance);
     } else if (main.length > 1) {
-      const placed = layoutTiles(placeDisplays(main.map((i) => this.displays[this.shown[i]])), area);
-      if (area) {
-        tiles = placed.tiles;
-        box = placed;
-      } else {
-        // 对齐每块的两条边，放大后相邻显示器仍然无缝。
-        tiles = placed.tiles.map((t) => {
-          const x = Math.round(t.x * zoom), y = Math.round(t.y * zoom);
-          return { x, y, w: Math.round((t.x + t.w) * zoom) - x, h: Math.round((t.y + t.h) * zoom) - y };
-        });
-        box = { w: Math.round(placed.w * zoom), h: Math.round(placed.h * zoom) };
-      }
+      const placed = layoutTiles(placeDisplays(main.map((i) => this.displays[this.shown[i]])), area, zoom);
+      tiles = placed.tiles;
+      box = placed;
     }
     const ss = this.screen.style;
     ss.width = `${box.w / dpr}px`;

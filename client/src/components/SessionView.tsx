@@ -6,7 +6,7 @@ import { LocalFiles } from "../lib/files";
 import { errorText, noticeText, problemText, sessionStateText } from "../lib/messages";
 import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
-import { SCALE_MODES, type RemoteSession } from "../lib/session";
+import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore } from "../lib/store";
 import {
   IconChevron,
@@ -100,7 +100,6 @@ const combosFor = (platform: Platform | null, os: string) => {
 };
 
 type Menu = null | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "mic" | "privacy" | "sessions";
-const ZOOM_LEVELS = [1.5, 2, 2.5, 3, 3.5, 4] as const;
 
 /** 鼠标模式的图标（工具栏的鼠标按钮显示现在的） */
 const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
@@ -818,6 +817,8 @@ function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
 /** 显示方式：适应窗口 / 原始大小 / 本地放大，以及原始大小时的滚屏方式（见 scroll-style.ts） */
 function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   const scrollStyle = useStore((st) => st.scrollStyle);
+  // 放大时只用滚动条（自动滚动、边缘滚动只用在 1:1）：滚屏方式先不能选，原因写在 title 里
+  const zoomed = s.scaleMode === "native" && s.zoom !== 1;
   return (
     <Dropdown onClose={onClose} className="scale-menu">
       {SCALE_MODES.map((m) => (
@@ -853,7 +854,8 @@ function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
         <button
           key={m}
           className={`dd-item ${scrollStyle === m ? "active" : ""}`}
-          disabled={s.scaleMode === "native" && s.zoom !== 1}
+          disabled={zoomed}
+          title={zoomed ? t("scale.zoomScrollbar") : undefined}
           onClick={() => {
             store.setScrollStyle(m);
             onClose();
