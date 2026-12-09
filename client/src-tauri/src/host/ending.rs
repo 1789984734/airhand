@@ -6,7 +6,7 @@
 //! * **正常结束**（控制端断开：断开按钮、关掉标签页 / 窗口；本机断开所有控制端、更换控制码）：马上算；
 //! * **断线**（失联、连接出错，被控端和服务器的连接断了，被控端的任务被中止）：控制端多半在重连，
 //!   再等 [`RECONNECT`]，没人回来才算。期间又断了一个就从那时重新等；正常结束了一个就不等了；
-//! * **本机有人要用电脑**：防窥挡着本机的键盘鼠标时有人按了键、点了鼠标（[`local_input`]）。断线了在等的不再等，
+//! * **本机有人要用电脑**：防窥开着时本机有人按了键、点了鼠标（[`local_input`]）。断线了在等的不再等，
 //!   马上算；还连着的不管，不过之后 [`PRESENT`] 里断线了也不等。控制端的应用被杀掉（手机上划掉后台）时
 //!   发不出断开，中转要过 10 秒左右才发现它不在了，再等重连的话本机的人要对着黑屏等快一分钟。
 //!   远程控制结束时照样先锁屏，本机的人看到的只是锁屏界面；控制端重连上来时防窥照样打开（握手里带着）。
@@ -52,7 +52,7 @@ struct State {
     epoch: u64,
     /// 被控端要停下来了（[`shutdown`] 之后什么也不做）
     stopping: bool,
-    /// 本机的人上一次按键、点鼠标（防窥挡着的时候，见 [`local_input`]）；用过一次就清掉
+    /// 本机的人上一次按键、点鼠标（防窥开着的时候，见 [`local_input`]）；用过一次就清掉
     local: Option<Instant>,
 }
 
@@ -123,7 +123,7 @@ impl State {
         }
     }
 
-    /// 防窥挡住了本机的人按键、点鼠标（见 [`local_input`]）
+    /// 防窥开着时本机的人按键、点鼠标（见 [`local_input`]）
     fn local_input(&mut self, now: Instant) -> Action {
         if self.stopping {
             return Action::Nothing;
@@ -223,7 +223,7 @@ fn leave(session_id: u64, clean: bool) {
     run(action);
 }
 
-/// 防窥模式挡住了本机的人按键、点鼠标、滚滚轮（Windows 的低级钩子、macOS 的事件监听在自己的线程上调用，
+/// 防窥开着时本机的人按键、点鼠标、滚滚轮（Windows 的低级钩子挡下、macOS 的事件监听看到，都在自己的线程上调用，
 /// 见 `virtual_display`）：本机有人要用电脑。断线了在等重连的控制端不再等：一个会话都不剩了就锁屏、
 /// 退出防窥；还连着的控制端不管（见模块说明）
 pub fn local_input() {
@@ -232,7 +232,7 @@ pub fn local_input() {
         info!(
             "someone at the computer wants to use it, not waiting for the controller to reconnect"
         );
-        // 挡输入的线程要马上回到它的消息循环 / run loop：退出防窥要拿别的锁，放在自己的线程上
+        // 管输入的线程要马上回到它的消息循环 / run loop：退出防窥要拿别的锁，放在自己的线程上
         spawn(move || run(action));
     }
 }

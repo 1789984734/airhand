@@ -13,7 +13,7 @@
 //! 控制端打开防窥模式时（见 `airhand_proto::session` 的"防窥模式"），启用虚拟显示器，只留它在桌面上、撤下本机所有的
 //! 显示器（显示器没有信号，什么也看不到：开始菜单、UAC 确认框、锁屏、鼠标指针都在虚拟显示器上），挡住本机的键盘
 //! 鼠标（[`block`]）。控制端看到、操作的是虚拟显示器。macOS 上控制端看到、操作的还是本机的显示器，本机的显示器
-//! 调黑、盖上采集时去掉的黑窗口，挡住本机的键盘鼠标（见 [`curtain`]）。
+//! 调黑、盖上采集时去掉的黑窗口；本机的键盘鼠标照常能用，只看着有没有人用（见 [`curtain`]）。
 //!
 //! * 整台被控端一份：哪个控制端打开的都一样，哪一个都能关；
 //! * 打开它的控制端都走了：接着开着，远程控制结束了才关掉（[`release_privacy`]，见 `host::ending`）——
@@ -31,7 +31,7 @@
 //! 用的是 MttVDD（Virtual Display Driver），随安装包带着，为所有用户安装时问用户要不要装（见 [`device`]）。
 //! 没装、或者 Airhand 不是为所有用户安装的（没有权限启用、停用设备）时都用不了：补屏不做，防窥是
 //! [`PrivacyState::Unavailable`]。macOS 用系统自带的（私有的）`CGVirtualDisplay`，不用装什么；macOS 的防窥
-//! 要"辅助功能"权限（挡住本机的键盘鼠标），没有时是 [`PrivacyState::Unavailable`]。Linux 没有防窥（不发防窥的
+//! 要"辅助功能"权限（事件监听要它），没有时是 [`PrivacyState::Unavailable`]。Linux 没有防窥（不发防窥的
 //! 状态，控制端不显示这个开关）。
 //!
 //! 别的地方用的是 [`join`] 得到的 [`Lease`]：每个会话一个，会话结束时丢掉。
@@ -62,7 +62,7 @@ use tokio::sync::watch;
 const HAS_PRIVACY: bool = cfg!(any(windows, target_os = "macos"));
 
 /// 打开防窥的控制端都走了之后，防窥最多再开这么久。平时不到这么久就关了（[`release_privacy`]），这是兜底：
-/// 万一没人叫它，本机的显示器也不会一直黑着、键盘鼠标一直不能用
+/// 万一没人叫它，本机的显示器也不会一直黑着（Windows 上本机的键盘鼠标也不会一直不能用）
 const PRIVACY_HOLD_MAX: Duration = Duration::from_secs(90);
 /// 最后一个会话结束之后，补屏的虚拟显示器再留这么久（等断线重连）
 #[cfg(any(windows, target_os = "macos"))]
@@ -402,7 +402,7 @@ pub fn recover() {
     }
 }
 
-/// 进程退出：恢复原样（停用虚拟显示器、放回本机的显示器、放开键盘鼠标；macOS 撤掉补屏的虚拟显示器），最多等几秒
+/// 进程退出：恢复原样（停用虚拟显示器、放回本机的显示器、放开键盘鼠标；macOS 撤掉事件监听和补屏的虚拟显示器），最多等几秒
 pub fn shutdown() {
     let mut w = HUB.wants.lock().unwrap();
     if !w.running {
@@ -436,7 +436,7 @@ mod tests {
         let a = join(9001);
         let b = join(9002);
         if HUB.wants.lock().unwrap().privacy_possible() {
-            // 这台电脑装了驱动、测试又有管理员权限（macOS：终端有辅助功能权限）：不在这里黑屏、挡住键盘鼠标
+            // 这台电脑装了驱动、测试又有管理员权限（macOS：终端有辅助功能权限）：不在这里黑屏
             return;
         }
         a.set_privacy(true);

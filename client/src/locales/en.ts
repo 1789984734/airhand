@@ -437,9 +437,10 @@ const en: Record<MsgKey, Msg> = {
   "privacy.unavailable": "Not available on the remote computer: Airhand has to be installed for all users, together with the virtual display driver",
   "privacy.notAllowed": "The remote computer's settings don't allow privacy mode (privacy_mode in config.toml)",
   "privacy.note": "Someone at the remote computer can end privacy mode by disconnecting it from the network or restarting it",
-  // The remote computer is a Mac: its displays are blanked and covered, no virtual display (see client/src-tauri/src/host/virtual_display/curtain.rs)
-  "privacy.offMac": "Blanks all of the remote Mac's displays and disables its keyboard, mouse and trackpad, so only you can see and control it. Turns off by itself after you disconnect",
+  // The remote computer is a Mac: its displays are blanked and covered, no virtual display; its keyboard and mouse still work (see client/src-tauri/src/host/virtual_display/curtain.rs)
+  "privacy.offMac": "Blanks all of the remote Mac's displays, so only you can see and control it; its keyboard, mouse and trackpad still work. Turns off by itself after you disconnect",
   "privacy.startingMac": "Turning on",
+  "privacy.onMac": "On: the remote Mac's displays are blank, its keyboard, mouse and trackpad still work. Turns off 30 seconds after you disconnect (reconnecting in time keeps it on)",
   "gamepad.send": "Plug gamepads into the remote computer",
   "gamepad.ready": "Each gamepad connected here shows up on the remote computer as an Xbox 360 controller while you're viewing this connection. Games can make it vibrate",
   "gamepad.noDriverWindows": "The remote computer needs the gamepad driver usbip-win2: run the Airhand installer there again and choose to install it (or get it from github.com/vadimgrn/usbip-win2/releases). No need to restart Airhand",
@@ -452,7 +453,7 @@ const en: Record<MsgKey, Msg> = {
   "gamepad.pad": "{n}. {name}",
   "gamepad.noRumble": "(can't vibrate)",
   "gamepad.note": "Gamepads go to the connection you're viewing. Buttons of Xbox, PlayStation, Switch Pro and other gamepads map to the Xbox positions",
-  "privacy.unavailableMac": "Not available on the remote Mac: someone at that Mac has to allow Airhand in System Settings → Privacy & Security → Accessibility first (it's needed to block its keyboard and mouse)",
+  "privacy.unavailableMac": "Not available on the remote Mac: someone at that Mac has to allow Airhand in System Settings → Privacy & Security → Accessibility first (it's needed to watch its keyboard and mouse)",
 
   "combo.winStart": "Start menu (Win)",
   "combo.altTab": "Switch windows (Alt + Tab)",

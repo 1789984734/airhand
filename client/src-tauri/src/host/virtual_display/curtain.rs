@@ -1,4 +1,4 @@
-//! 防窥模式（macOS）：本机的显示器黑屏、本机的键盘鼠标不起作用，控制端照样看得到、操作得了。
+//! 防窥模式（macOS）：本机的显示器黑屏，控制端照样看得到、操作得了；本机的键盘鼠标照常能用。
 //!
 //! Windows 撤下本机的显示器、只留虚拟显示器（见 `super` 的模块说明）。macOS 上停用显示器只有私有接口，进程没了
 //! 显示器也不会自己回来；这里不动显示器，控制端看、操作的还是本机的显示器，只是本机的人看不到：
@@ -11,18 +11,18 @@
 //!   （`SCContentFilter` 的 excludingWindows，见 `capture::sck`）。有的时候 gamma 表不起作用：M5 Pro / Max、
 //!   MacBook Neo 上的 macOS 26 收下了却不显示（苹果的问题），AirPlay、随航、DisplayLink 的显示器没有 gamma 表。
 //!   窗口挡不住鼠标指针（它在所有窗口上面），也不一定挡得住锁屏界面；
-//! * **挡住键盘鼠标**：一个事件监听（`CGEventTap`，HID 那一层的最前面）丢掉本机硬件来的输入（事件源是
-//!   `HIDSystemState` 的：键盘、鼠标、触控板，媒体键、手势也是），放过被控端自己注入的（事件源带着
-//!   [`INJECTED`] 记号）和别的程序合成的；松开按键、鼠标键的放过去，开启之前本机按着的不会一直按着。要"辅助功能"
-//!   权限（注入输入本来就要它，没有就开不了：[`usable`]）。系统停用了监听（回调超时、本机输入太多）马上重新启用。
-//!   挡不住的：密码框有焦点时（"安全输入"）键盘事件不经过事件监听，本机的人还能往里面打字；电源键、合盖。
-//!   挡下了本机的人按键、点鼠标、滚动（移动鼠标不算）时告诉 `host::ending`：本机有人要用电脑，断线的控制端不再等它
-//!   重连（见 `ending::local_input`；回调里只记一下，监听的线程每 [`TICK`] 看一眼）；
+//! * **看着键盘鼠标**：一个事件监听（`CGEventTap`，HID 那一层的最前面）只看不挡：本机的键盘、鼠标、触控板照常
+//!   工作，本机的人看着控制端的画面就能操作。它看到本机硬件来的输入（事件源是 `HIDSystemState` 的：键盘、鼠标、
+//!   触控板，媒体键、手势也是）时记下按键、点鼠标、滚动（移动鼠标不算：桌子被碰一下也会动），告诉 `host::ending`：
+//!   本机有人要用电脑，断线的控制端不再等它重连（见 `ending::local_input`；回调里只记一下，监听的线程每 [`TICK`]
+//!   看一眼）。被控端自己注入的（事件源带着 [`INJECTED`] 记号）和别的程序合成的不算。要"辅助功能"权限（注入输入
+//!   本来就要它，没有就开不了：[`usable`]）。系统停用了监听（回调超时、本机输入太多）马上重新启用。
+//!   看不到的：密码框有焦点时（"安全输入"）键盘事件不经过事件监听；
 //! * 补屏的虚拟显示器（见 [`super::mac`]）不用调黑、不用盖：本机的人看不到它。
 //!
 //! 两个线程：事件监听在 `airhand-privacy-input` 的 run loop 上，这个线程不做别的（注入的输入也要经过监听，
 //! 和 WindowServer 打交道慢了会耽误它）；`airhand-privacy-screens` 每 [`TICK`] 看一次 gamma 表、显示器有没有变化，
-//! 每 [`COVER_REFRESH`] 请主线程把黑窗口放回最前面。关掉时先放开键盘鼠标，再恢复 gamma 表
+//! 每 [`COVER_REFRESH`] 请主线程把黑窗口放回最前面。关掉时先撤掉事件监听，再恢复 gamma 表
 //! （`CGDisplayRestoreColorSyncSettings`：所有显示器按 ColorSync 的设置恢复），最后撤掉黑窗口。
 
 use std::collections::{HashMap, HashSet};
@@ -45,7 +45,7 @@ use objc2_core_graphics::{
 };
 use tracing::{debug, info, warn};
 
-use crate::host::input::{INJECTED, modifier_mask};
+use crate::host::input::INJECTED;
 use crate::host::macos;
 
 /// 多久看一次 gamma 表、显示器有没有变化（事件监听的 run loop 也是每次跑这么久就看一眼要不要停）
@@ -63,10 +63,10 @@ const GAMMA_RETRY: Duration = Duration::from_secs(10);
 /// 黑窗口最多几个（`curtain.m` 的 `MAX_COVERS`）
 const MAX_COVERS: usize = 32;
 
-/// 挡下了本机的人按键、点鼠标、滚动（见模块说明）：回调里只记一下，监听的线程再告诉 `ending`
+/// 本机的人按键、点鼠标、滚动（见模块说明）：回调里只记一下，监听的线程再告诉 `ending`
 static PRESSED: AtomicBool = AtomicBool::new(false);
 
-/// 挡的事件：键盘、鼠标、触控板。`CGEventType` 里有的，加上只有 `NSEvent` 才有名字的几种
+/// 看的事件：键盘、鼠标、触控板。`CGEventType` 里有的，加上只有 `NSEvent` 才有名字的几种
 const KINDS: [u32; 26] = [
     CGEventType::LeftMouseDown.0,
     CGEventType::LeftMouseUp.0,
@@ -140,7 +140,7 @@ fn cover(displays: &[CGDirectDisplayID]) -> u64 {
     unsafe { ah_cover(displays.as_ptr(), displays.len()) }
 }
 
-/// 防窥开着（见模块说明）。丢掉时恢复原样：先放开键盘鼠标，再恢复显示器
+/// 防窥开着（见模块说明）。丢掉时恢复原样：先撤掉事件监听，再恢复显示器
 pub(super) struct Curtain {
     stop: Arc<AtomicBool>,
     ready: Arc<AtomicBool>,
@@ -151,7 +151,7 @@ pub(super) struct Curtain {
 }
 
 impl Curtain {
-    /// 挡住本机的键盘鼠标、调黑、盖上黑窗口。装不上事件监听（没有"辅助功能"权限）时失败，什么也不改
+    /// 看着本机的键盘鼠标、调黑、盖上黑窗口。装不上事件监听（没有"辅助功能"权限）时失败，什么也不改
     pub fn start() -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let ready = Arc::new(AtomicBool::new(false));
@@ -159,7 +159,7 @@ impl Curtain {
         let s = stop.clone();
         let input = std::thread::Builder::new()
             .name("airhand-privacy-input".into())
-            .spawn(move || block_input(&s, tx))?;
+            .spawn(move || watch_input(&s, tx))?;
         match rx.recv_timeout(START_WAIT) {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
@@ -170,7 +170,7 @@ impl Curtain {
                 // 装好了也马上撤掉
                 stop.store(true, Ordering::Release);
                 return Err(anyhow!(
-                    "blocking the local keyboard and mouse took too long"
+                    "watching the local keyboard and mouse took too long"
                 ));
             }
         }
@@ -180,7 +180,7 @@ impl Curtain {
             input: Some(input),
             screens: None,
         };
-        // 起不来的话丢掉 curtain：放开键盘鼠标
+        // 起不来的话丢掉 curtain：撤掉事件监听
         curtain.screens = Some(
             std::thread::Builder::new()
                 .name("airhand-privacy-screens".into())
@@ -220,7 +220,7 @@ fn targets(
 }
 
 /// 事件监听的线程：装好了告诉 `started`，之后只跑 run loop，直到 `stop`
-fn block_input(stop: &AtomicBool, started: mpsc::Sender<Result<()>>) {
+fn watch_input(stop: &AtomicBool, started: mpsc::Sender<Result<()>>) {
     let tap = match Tap::install() {
         Ok(t) => t,
         Err(e) => {
@@ -229,7 +229,7 @@ fn block_input(stop: &AtomicBool, started: mpsc::Sender<Result<()>>) {
         }
     };
     let _ = started.send(Ok(()));
-    info!("privacy mode: the local keyboard and mouse are blocked");
+    info!("privacy mode: watching the local keyboard and mouse (they still work)");
     // 上一次防窥留下的不算
     PRESSED.store(false, Ordering::Relaxed);
     while !stop.load(Ordering::Acquire) {
@@ -240,7 +240,7 @@ fn block_input(stop: &AtomicBool, started: mpsc::Sender<Result<()>>) {
         }
     }
     drop(tap);
-    info!("privacy mode: the local keyboard and mouse work again");
+    info!("privacy mode: stopped watching the local keyboard and mouse");
 }
 
 /// 调黑、盖黑窗口的线程：每 [`TICK`] 看一次，直到 `stop`；之后恢复 gamma 表、撤掉黑窗口
@@ -374,37 +374,21 @@ struct Seen {
     ours: bool,
     /// 本机硬件来的（事件源状态是 `HIDSystemState`）
     local: bool,
-    keycode: u16,
-    flags: u64,
 }
 
-/// 挡不挡：本机硬件来的挡，松开的除外
-fn blocks(e: &Seen) -> bool {
-    e.local && !e.ours && !releases(e)
-}
-
-/// 本机的人想用电脑：按键、按下鼠标键、滚动（挡下了才算，见模块说明）。移动鼠标不算：桌子被碰一下也会动
+/// 本机的人想用电脑：本机硬件来的按键、按下鼠标键、滚动（见模块说明）；被控端注入的、别的程序合成的不算。
+/// 移动鼠标不算：桌子被碰一下也会动
 fn presses(e: &Seen) -> bool {
-    matches!(
-        CGEventType(e.kind),
-        CGEventType::KeyDown
-            | CGEventType::LeftMouseDown
-            | CGEventType::RightMouseDown
-            | CGEventType::OtherMouseDown
-            | CGEventType::ScrollWheel
-    )
-}
-
-/// 松开：按键、鼠标键、手势结束、修饰键松开（它的那一位清掉了）
-fn releases(e: &Seen) -> bool {
-    match CGEventType(e.kind) {
-        CGEventType::KeyUp
-        | CGEventType::LeftMouseUp
-        | CGEventType::RightMouseUp
-        | CGEventType::OtherMouseUp => true,
-        CGEventType::FlagsChanged => modifier_mask(e.keycode).is_some_and(|m| e.flags & m == 0),
-        _ => e.kind == END_GESTURE,
-    }
+    e.local
+        && !e.ours
+        && matches!(
+            CGEventType(e.kind),
+            CGEventType::KeyDown
+                | CGEventType::LeftMouseDown
+                | CGEventType::RightMouseDown
+                | CGEventType::OtherMouseDown
+                | CGEventType::ScrollWheel
+        )
 }
 
 /// 装在线程的 run loop 上的事件监听。丢掉时撤掉
@@ -432,18 +416,18 @@ impl Tap {
                 info,
             )
         };
-        // HID 那一层最早（注入的输入也从这里进来，带着记号放过去）；装不上的话装在会话那一层
+        // HID 那一层最早（注入的输入也从这里进来，带着记号，不算本机的人）；装不上的话装在会话那一层
         let port = create(CGEventTapLocation::HIDEventTap)
             .or_else(|| create(CGEventTapLocation::SessionEventTap))
             .ok_or_else(|| {
-                anyhow!("can't block the local keyboard and mouse (the Accessibility permission isn't granted?)")
+                anyhow!("can't watch the local keyboard and mouse (the Accessibility permission isn't granted?)")
             })?;
         cell.store(CFRetained::as_ptr(&port).as_ptr(), Ordering::Release);
         let source = CFMachPort::new_run_loop_source(None, Some(&port), 0).ok_or_else(|| {
-            anyhow!("can't block the local keyboard and mouse (no run loop source)")
+            anyhow!("can't watch the local keyboard and mouse (no run loop source)")
         })?;
         let run_loop = CFRunLoop::current()
-            .ok_or_else(|| anyhow!("can't block the local keyboard and mouse (no run loop)"))?;
+            .ok_or_else(|| anyhow!("can't watch the local keyboard and mouse (no run loop)"))?;
         run_loop.add_source(Some(&source), unsafe { kCFRunLoopDefaultMode });
         CGEvent::tap_enable(&port, true);
         Ok(Self {
@@ -457,7 +441,7 @@ impl Tap {
     /// 被系统停用了（回调里没来得及重新启用的话）：重新启用
     fn keep_enabled(&self) {
         if !CGEvent::tap_is_enabled(&self.port) {
-            warn!("blocking the local input was turned off by the system, turning it back on");
+            warn!("watching the local input was turned off by the system, turning it back on");
             CGEvent::tap_enable(&self.port, true);
         }
     }
@@ -472,7 +456,7 @@ impl Drop for Tap {
     }
 }
 
-/// 事件监听的回调（在装它的线程的 run loop 里调用）：返回原来的事件就放过去，返回空就丢掉
+/// 事件监听的回调（在装它的线程的 run loop 里调用）：只看不动，事件原样放过去
 unsafe extern "C-unwind" fn filter(
     _proxy: CGEventTapProxy,
     kind: CGEventType,
@@ -495,16 +479,11 @@ unsafe extern "C-unwind" fn filter(
         ours: field(CGEventField::EventSourceUserData) == INJECTED,
         local: field(CGEventField::EventSourceStateID)
             == CGEventSourceStateID::HIDSystemState.0 as i64,
-        keycode: field(CGEventField::KeyboardEventKeycode) as u16,
-        flags: CGEvent::flags(Some(ev)).0,
     };
-    if !blocks(&seen) {
-        return pass;
-    }
     if presses(&seen) {
         PRESSED.store(true, Ordering::Relaxed);
     }
-    null_mut()
+    pass
 }
 
 #[cfg(test)]
@@ -519,42 +498,7 @@ mod tests {
         }
     }
 
-    /// 本机硬件来的按下、移动、滚动、手势挡住；松开的放过去；被控端注入的、别的程序合成的放过去
-    #[test]
-    fn blocks_local_input_only() {
-        for kind in [
-            CGEventType::KeyDown,
-            CGEventType::LeftMouseDown,
-            CGEventType::MouseMoved,
-            CGEventType::LeftMouseDragged,
-            CGEventType::ScrollWheel,
-            CGEventType(14),
-            CGEventType(29),
-        ] {
-            assert!(blocks(&local(kind)), "{kind:?}");
-            let ours = Seen {
-                ours: true,
-                ..local(kind)
-            };
-            assert!(!blocks(&ours), "注入的 {kind:?}");
-            let synthetic = Seen {
-                local: false,
-                ..local(kind)
-            };
-            assert!(!blocks(&synthetic), "合成的 {kind:?}");
-        }
-        for kind in [
-            CGEventType::KeyUp,
-            CGEventType::LeftMouseUp,
-            CGEventType::RightMouseUp,
-            CGEventType::OtherMouseUp,
-            CGEventType(END_GESTURE),
-        ] {
-            assert!(!blocks(&local(kind)), "松开 {kind:?}");
-        }
-    }
-
-    /// 按键、按下鼠标键、滚动算本机有人想用电脑；移动、拖动、松开不算
+    /// 本机硬件来的按键、按下鼠标键、滚动算本机有人想用电脑；移动、拖动、松开不算；被控端注入的、别的程序合成的不算
     #[test]
     fn presses_are_someone_at_the_computer() {
         for kind in [
@@ -565,6 +509,16 @@ mod tests {
             CGEventType::ScrollWheel,
         ] {
             assert!(presses(&local(kind)), "{kind:?}");
+            let ours = Seen {
+                ours: true,
+                ..local(kind)
+            };
+            assert!(!presses(&ours), "注入的 {kind:?}");
+            let synthetic = Seen {
+                local: false,
+                ..local(kind)
+            };
+            assert!(!presses(&synthetic), "合成的 {kind:?}");
         }
         for kind in [
             CGEventType::MouseMoved,
@@ -577,40 +531,13 @@ mod tests {
         }
     }
 
-    /// 修饰键：按下（它的那一位在）挡住，松开（那一位清掉了）放过去；不是修饰键的挡住
-    #[test]
-    fn modifier_presses_are_blocked_releases_pass() {
-        let shift = modifier_mask(0x38).unwrap();
-        let press = Seen {
-            keycode: 0x38,
-            flags: shift,
-            ..local(CGEventType::FlagsChanged)
-        };
-        assert!(blocks(&press));
-        // 右 Shift 还按着，左 Shift 松开了：设备无关的那一位还在，算按着（挡住也没关系）
-        let release = Seen { flags: 0, ..press };
-        assert!(!blocks(&release));
-        let command = Seen {
-            keycode: 0x37,
-            flags: shift,
-            ..press
-        };
-        assert!(!blocks(&command), "Command 松开了，Shift 还按着");
-        let unknown = Seen {
-            keycode: 0x00,
-            flags: 0,
-            ..press
-        };
-        assert!(blocks(&unknown));
-    }
-
     #[test]
     fn the_mask_covers_every_kind() {
         for k in KINDS {
             assert!(k < 64);
             assert_ne!(MASK & (1 << k), 0, "{k}");
         }
-        // 只有输入事件：不挡别的（例如 Null = 0）
+        // 只有输入事件：不看别的（例如 Null = 0）
         assert_eq!(MASK & 1, 0);
         assert_eq!(MASK.count_ones() as usize, KINDS.len());
     }
