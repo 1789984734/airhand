@@ -26,7 +26,6 @@
 # 发布的文件（V = 版本号，如 0.4.0-rc.1）：
 #   Airhand_V_windows-x64-setup.exe      Windows 安装包（NSIS）
 #   Airhand_V_macos-arm64.dmg            macOS Apple 芯片
-#   Airhand_V_macos-x64.dmg              macOS Intel
 #   Airhand_V_android.apk                Android（arm64-v8a / armeabi-v7a / x86_64）
 #   SHA256SUMS.txt
 name: Release
@@ -165,10 +164,6 @@ jobs:
         include:
           - arch: arm64
             target: aarch64-apple-darwin
-          - arch: x64
-            target: x86_64-apple-darwin
-    # GitHub 托管的 runner 是 Apple 芯片：Intel 版在它上面交叉编译（部署目标低于 runner 的系统，SDK 仍然能编 x86_64，
-    # 这里是 13；C 依赖由 cc / cmake 按 --target 编，cmake-rs 会设 CMAKE_OSX_ARCHITECTURES）
     runs-on: macos-latest
     timeout-minutes: 90
     env:
@@ -333,7 +328,6 @@ jobs:
           |---|---|
           | Windows 10 / 11 (x64) | $(link "Airhand_${v}_windows-x64-setup.exe") |
           | macOS 13+ (Apple silicon) | $(link "Airhand_${v}_macos-arm64.dmg") |
-          | macOS 13+ (Intel) | $(link "Airhand_${v}_macos-x64.dmg") |
           | Android 7+ (phones, tablets, Android TV / Google TV) | $(link "Airhand_${v}_android.apk") |
 
           - **macOS**: ad-hoc signed, not notarized, so macOS refuses to open it ("damaged" / "can't be verified"). After dragging Airhand into Applications, run this once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`
