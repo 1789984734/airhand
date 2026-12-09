@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Gesture
@@ -25,11 +26,13 @@ import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Navigation
 import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.SportsEsports
@@ -103,13 +106,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 一级设置分类（与会话悬浮窗的分类完全对齐） */
+/** 一级设置分类（与会话悬浮窗的分类完全对齐，另有只在这里有的：连接、网络与本机、关于与数据） */
 private enum class SettingsCategory {
     VIDEO,
     AUDIO,
     MOUSE_TOUCH,
     KEYBOARD,
     ON_SCREEN_KEYS,
+    CONNECTION,
     NETWORK_DEVICE,
     ABOUT,
 }
@@ -174,6 +178,11 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 "${stringResource(R.string.nav_keys)} ${if (s.navKeys) onText else offText}",
             ) { category = SettingsCategory.ON_SCREEN_KEYS }
             CategoryRow(
+                Icons.Outlined.Link,
+                stringResource(R.string.cat_connection),
+                "${stringResource(R.string.privacy_toggle)} ${if (s.privacy) onText else offText} · ${stringResource(R.string.menu_clipboard)} ${if (s.clipboardSync) onText else offText}",
+            ) { category = SettingsCategory.CONNECTION }
+            CategoryRow(
                 Icons.Outlined.Dns,
                 stringResource(R.string.cat_network_device),
                 "${s.server} · ${Messages.server(ctx, server)}",
@@ -198,6 +207,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     SettingsCategory.MOUSE_TOUCH -> R.string.cat_mouse_touch
                     SettingsCategory.KEYBOARD -> R.string.cat_keyboard
                     SettingsCategory.ON_SCREEN_KEYS -> R.string.cat_on_screen_keys
+                    SettingsCategory.CONNECTION -> R.string.cat_connection
                     SettingsCategory.NETWORK_DEVICE -> R.string.cat_network_device
                     SettingsCategory.ABOUT -> R.string.cat_about_data
                 },
@@ -265,6 +275,14 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 72.dp, end = 20.dp, top = 4.dp),
                     )
+                }
+                SettingsCategory.CONNECTION -> {
+                    Toggle(Icons.Outlined.Shield, stringResource(R.string.privacy_default), stringResource(R.string.privacy_default_desc), s.privacy) { v ->
+                        app.updateSettings { it.copy(privacy = v) }
+                    }
+                    Toggle(Icons.Outlined.ContentPaste, stringResource(R.string.clipboard_default), stringResource(R.string.clipboard_default_desc), s.clipboardSync) { v ->
+                        app.updateSettings { it.copy(clipboardSync = v) }
+                    }
                 }
                 SettingsCategory.NETWORK_DEVICE -> {
                     SectionTitle(stringResource(R.string.settings_server))

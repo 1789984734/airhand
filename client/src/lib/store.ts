@@ -96,12 +96,18 @@ interface State {
   localCursor: boolean;
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
+  /** 新连接一开始要不要对方开防窥模式（只影响之后新建的会话，见 session.ts 的 privacyWanted） */
+  privacy: boolean;
+  /** 新连接一开始同步不同步剪贴板（只影响之后新建的会话，见 session.ts 的 clipboardSync） */
+  clipboardSync: boolean;
 }
 
 const MAX_RECENT = 8;
 const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
+const PRIVACY_KEY = "airhand.privacy";
+const CLIPBOARD_KEY = "airhand.clipboardSync";
 
 /** 上次选的画面增强（读不到就是关） */
 export function loadEnhance(): EnhanceLevel {
@@ -129,6 +135,24 @@ export function loadScrollStyle(): ScrollStyle {
     return SCROLL_STYLES.find((m) => m === v) ?? "auto";
   } catch {
     return "auto";
+  }
+}
+
+/** 新连接默认开不开防窥模式（读不到就是关） */
+export function loadPrivacy(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(PRIVACY_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** 新连接默认同步不同步剪贴板（读不到就是同步） */
+export function loadClipboardSync(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(CLIPBOARD_KEY) !== "0";
+  } catch {
+    return true;
   }
 }
 
@@ -172,6 +196,8 @@ let state: State = {
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
   scrollStyle: loadScrollStyle(),
+  privacy: loadPrivacy(),
+  clipboardSync: loadClipboardSync(),
 };
 
 const listeners = new Set<() => void>();
@@ -280,6 +306,18 @@ export const store = {
     if (scrollStyle === state.scrollStyle) return;
     saveLocal(SCROLL_STYLE_KEY, scrollStyle);
     set({ scrollStyle });
+  },
+  /** 防窥模式的默认值：记下来，之后新建的会话一开始就要对方开着防窥 */
+  setPrivacy: (privacy: boolean) => {
+    if (privacy === state.privacy) return;
+    saveLocal(PRIVACY_KEY, privacy ? "1" : "0");
+    set({ privacy });
+  },
+  /** 剪贴板同步的默认值：记下来，之后新建的会话一开始同步剪贴板 */
+  setClipboardSync: (clipboardSync: boolean) => {
+    if (clipboardSync === state.clipboardSync) return;
+    saveLocal(CLIPBOARD_KEY, clipboardSync ? "1" : "0");
+    set({ clipboardSync });
   },
 
   // ── 标签 ──

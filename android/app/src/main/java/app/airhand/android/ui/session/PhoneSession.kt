@@ -1392,6 +1392,7 @@ private fun ToggleRow(title: String, desc: String, checked: Boolean, enabled: Bo
 private fun ClipboardActions(session: RemoteSession, onDone: () -> Unit) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
+    val sync by session.clipboardSync.collectAsState()
     fun withText(f: (String) -> Unit) {
         val t = app.clipboard.read()
         if (t.isNullOrEmpty()) {
@@ -1401,6 +1402,11 @@ private fun ClipboardActions(session: RemoteSession, onDone: () -> Unit) {
             onDone()
         }
     }
+    ToggleRow(
+        title = stringResource(R.string.clip_sync),
+        desc = stringResource(R.string.clip_sync_desc),
+        checked = sync,
+    ) { v -> session.setClipboardSync(v) }
     MenuRow(stringResource(R.string.clipboard_send), stringResource(R.string.clipboard_send_desc)) {
         withText {
             session.sendClipboard(it)
@@ -1413,7 +1419,7 @@ private fun ClipboardActions(session: RemoteSession, onDone: () -> Unit) {
 }
 
 /**
- * 防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了（和桌面版工具栏的盾牌菜单一样）。
+ * 防窥模式：对方所有的显示器黑屏，只有控制端看得到、操作得了（Windows 上对方的键盘鼠标也不起作用；和桌面版工具栏的盾牌菜单一样）。
  * 开关下面写着现在怎么样：正在打开、开着、没能打开的原因、开不了的原因
  */
 @Composable
@@ -1435,7 +1441,7 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
         PrivacyState.UNAVAILABLE -> stringResource(if (mac) R.string.privacy_unavailable_mac else R.string.privacy_unavailable)
         PrivacyState.NOT_ALLOWED -> stringResource(R.string.privacy_not_allowed)
         PrivacyState.STARTING -> stringResource(if (mac) R.string.privacy_starting_mac else R.string.privacy_starting)
-        PrivacyState.ON -> stringResource(R.string.privacy_on)
+        PrivacyState.ON -> stringResource(if (mac) R.string.privacy_on_mac else R.string.privacy_on)
         PrivacyState.FAILED -> stringResource(R.string.privacy_failed, detail ?: "—")
         PrivacyState.OFF -> stringResource(if (mac) R.string.privacy_off_mac else R.string.privacy_off)
     }

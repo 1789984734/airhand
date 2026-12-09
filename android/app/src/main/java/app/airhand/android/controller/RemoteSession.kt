@@ -130,9 +130,9 @@ class RemoteSession(
     /** 没能打开防窥的原因（英文技术信息，对方给的） */
     val privacyDetail = MutableStateFlow<String?>(null)
 
-    /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持着。跟着对方说的状态变 */
+    /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持着。跟着对方说的状态变。一开始看设置里的默认值 */
     @Volatile
-    private var privacyWanted = false
+    private var privacyWanted = app.settings.value.privacy
 
     /**
      * 对方能不能接这里的手柄（Hello 之后对方会说，见 [Gamepads]）。对方不能接（手机、旧版本）、还没说、重连的间隙里为 null：
@@ -166,6 +166,13 @@ class RemoteSession(
 
     /** 被控端复制了文本（已经写进本机剪贴板），界面提示一下 */
     val clipboardIn: SharedFlow<String> = _clipboard.asSharedFlow()
+
+    /** 对方复制的文本、文件放进本机剪贴板（开关；一开始看设置里的默认值）。手动发送、键入不受影响 */
+    val clipboardSync = MutableStateFlow(app.settings.value.clipboardSync)
+
+    fun setClipboardSync(on: Boolean) {
+        clipboardSync.value = on
+    }
 
     /** 对方的平台：连上之后以对方报告的为准，之前按系统名称猜 */
     val os: OsKind get() = hello.value?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs.value)
@@ -548,7 +555,7 @@ class RemoteSession(
             }
             "clipboard" -> {
                 val text = e.optString("text")
-                if (text.isNotEmpty()) {
+                if (text.isNotEmpty() && clipboardSync.value) {
                     scope.launch {
                         app.clipboard.write(text)
                         _clipboard.tryEmit(text)
@@ -561,10 +568,14 @@ class RemoteSession(
                 val s = sid
                 val items = e.optJSONArray("items") ?: return
                 if (h == 0L || s < 0) return
+                val sync = clipboardSync.value
                 scope.launch(Dispatchers.IO) {
                     val cmd = JSONObject().put("cmd", "remoteFiles").put("sid", s).put("clip", e.optInt("clip"))
                     val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }.getOrNull() ?: return@launch
-                    if (r.has("ok")) ClipFiles.apply(app, r.getLong("ok"), items)
+                    if (!r.has("ok")) return@launch
+                    val key = r.getLong("ok")
+                    // 不同步剪贴板：不放进本机剪贴板，但别让对方一直等
+                    if (sync) ClipFiles.apply(app, key, items) else Native.filesReady(key)
                 }
             }
             "fileError" -> Log.w(TAG, "a clipboard file couldn't be transferred: ${e.optString("name")} (${e.optString("error")})")
@@ -741,7 +752,7 @@ class RemoteSession(
     }
 
     /**
-     * 打开 / 关闭对方的防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了。
+     * 打开 / 关闭对方的防窥模式：对方所有的显示器黑屏，只有控制端看得到、操作得了（Windows 上对方的键盘鼠标也不起作用）。
      * 先显示成正在打开 / 已关闭，对方换好了再说（Windows 换成虚拟显示器要几秒）。对方还没说它的状态时只记下来
      */
     fun setPrivacy(on: Boolean) {

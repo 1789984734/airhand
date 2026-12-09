@@ -1,6 +1,6 @@
 // 设置：齿轮按钮打开，占满窗口（不是弹出层），左边是各部分，右边是内容。Esc 或"返回"回到原来的页面。
 //
-// * 通用：外观（跟随系统 / 浅色 / 深色）、语言、本机名称；
+// * 通用：外观（跟随系统 / 浅色 / 深色）、语言、新连接的默认（防窥模式、剪贴板同步）、本机名称；
 // * 本机（桌面版）：被控端的选项（开机自动启动、结束远程后锁屏、允许远程终端……）、控制码和配对码的更换、忘掉配对过的设备。
 //   以前这些都在托盘菜单里；
 // * 服务器：连接状态、地址和证书指纹（桌面版可以改）；
@@ -209,6 +209,8 @@ function CopyButton({ text }: { text: string }) {
 function GeneralPage() {
   const t = useT();
   const app = useStore((s) => s.app);
+  const privacy = useStore((s) => s.privacy);
+  const clipboardSync = useStore((s) => s.clipboardSync);
   const web = api.kind === "web";
   return (
     <>
@@ -222,6 +224,20 @@ function GeneralPage() {
         <Row title="Language / 语言">
           <LangSwitch />
         </Row>
+      </Group>
+      <Group title={t("settings.defaults")}>
+        <ToggleRow
+          title={t("settings.privacyDefault")}
+          desc={t("settings.privacyDefaultHint")}
+          checked={privacy}
+          onChange={store.setPrivacy}
+        />
+        <ToggleRow
+          title={t("settings.clipboardDefault")}
+          desc={t("settings.clipboardDefaultHint")}
+          checked={clipboardSync}
+          onChange={store.setClipboardSync}
+        />
       </Group>
       <Group>
         <Row title={t("settings.name")} desc={t(web ? "settings.nameHintWeb" : "settings.nameHint")}>

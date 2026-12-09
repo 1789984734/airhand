@@ -158,8 +158,8 @@ export class RemoteSession implements GamepadTarget {
   scaleMode: ScaleMode = "fit";
   /** 本地放大收到的画面；不改变被控端的编码分辨率 */
   zoom = 1;
-  /** 双向同步剪贴板文本 */
-  clipboardSync = true;
+  /** 双向同步剪贴板文本（一开始看设置里的默认值） */
+  clipboardSync = store.get().clipboardSync;
   /** 播放远程声音（用户开关；实际只在当前查看的会话上播放） */
   audioEnabled = true;
   /** 音画同步开关（用户设置；实际只在播放声音时生效） */
@@ -176,8 +176,8 @@ export class RemoteSession implements GamepadTarget {
   privacyState: PrivacyState | null = null;
   /** 没能打开防窥的原因（英文技术信息） */
   privacyDetail: string | null = null;
-  /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变 */
-  privacyWanted = false;
+  /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变。一开始看设置里的默认值 */
+  privacyWanted = store.get().privacy;
   /** 对方能不能接本机的手柄（hello 之后对方会说）；对方不能接（手机、版本旧）、还没说时为 null：不发手柄 */
   gamepadState: GamepadSupport | null = null;
   /** 对方插不上虚拟手柄的原因（英文技术信息） */

@@ -56,4 +56,15 @@ class SettingsTest {
         val custom = Settings(showStats = true, autoRotate = false, doubleTapKeyboard = true)
         assertEquals(custom, Settings.parse(custom.toJson()))
     }
+
+    /** 新连接的默认：防窥模式默认关、剪贴板同步默认开，都记得住 */
+    @Test
+    fun connectionDefaults() {
+        assertFalse(Settings().privacy)
+        assertTrue(Settings().clipboardSync)
+        assertFalse(Settings.parse(JSONObject()).privacy)
+        assertTrue(Settings.parse(JSONObject()).clipboardSync)
+        val custom = Settings(privacy = true, clipboardSync = false)
+        assertEquals(custom, Settings.parse(custom.toJson()))
+    }
 }

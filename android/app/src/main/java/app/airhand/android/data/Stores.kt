@@ -134,6 +134,10 @@ data class Settings(
      * （和桌面控制台按回车接着最近一次的连法一样）
      */
     val preferTerminal: Boolean = false,
+    /** 新连接一开始要不要对方开防窥模式（只影响之后新建的会话） */
+    val privacy: Boolean = false,
+    /** 新连接一开始把对方复制的文本、文件放进本机剪贴板（只影响之后新建的会话） */
+    val clipboardSync: Boolean = true,
 ) {
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
@@ -171,6 +175,8 @@ data class Settings(
         .put("checkUpdates", checkUpdates)
         .put("terminalFont", terminalFont)
         .put("preferTerminal", preferTerminal)
+        .put("privacy", privacy)
+        .put("clipboardSync", clipboardSync)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -220,6 +226,8 @@ data class Settings(
                 terminalFont = o.optInt("terminalFont", d.terminalFont)
                     .takeIf { it in TERMINAL_FONT_MIN..TERMINAL_FONT_MAX } ?: d.terminalFont,
                 preferTerminal = o.optBoolean("preferTerminal", d.preferTerminal),
+                privacy = o.optBoolean("privacy", d.privacy),
+                clipboardSync = o.optBoolean("clipboardSync", d.clipboardSync),
             )
         }
     }

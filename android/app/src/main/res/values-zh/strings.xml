@@ -150,6 +150,7 @@
     <string name="cat_mouse_touch">鼠标与触控</string>
     <string name="cat_keyboard">键盘与输入</string>
     <string name="cat_on_screen_keys">屏幕按键</string>
+    <string name="cat_connection">连接</string>
     <string name="cat_network_device">网络与本机</string>
     <string name="cat_about_data">关于与数据</string>
     <string name="on_screen_keys_game_note">控制电脑时的游戏按键在远程画面的菜单 → 屏幕按键里打开，每台电脑分别记住</string>
@@ -366,17 +367,26 @@
     <string name="clipboard_sent">已发送到对方的剪贴板</string>
     <string name="clipboard_type">作为键盘输入发送</string>
     <string name="clipboard_type_desc">直接把本机复制的文字打到对方当前的输入框里</string>
+    <string name="clip_sync">同步对方的剪贴板</string>
+    <string name="clip_sync_desc">对方复制的文字、文件放进本机剪贴板</string>
 
-    <!-- 防窥模式（Windows、Mac 被控端）：对方的显示器黑屏、键盘鼠标不起作用，只有你看得到、操作得了 -->
+    <!-- 新连接的默认设置（设置里的"连接"分类） -->
+    <string name="privacy_default">连接后打开防窥模式</string>
+    <string name="privacy_default_desc">新连接一开始就让对方电脑的显示器黑屏（对方要支持并允许防窥模式）。已经连上的会话不受影响，可以在远程画面的菜单里单独开关</string>
+    <string name="clipboard_default">连接后同步剪贴板</string>
+    <string name="clipboard_default_desc">新连接一开始就把对方复制的内容放进本机剪贴板。已经连上的会话不受影响，可以在远程画面的菜单里单独开关</string>
+
+    <!-- 防窥模式（Windows、Mac 被控端）：对方的显示器黑屏，只有你看得到、操作得了；Windows 上对方的键盘鼠标也不起作用 -->
     <string name="privacy_toggle">防窥模式</string>
     <string name="privacy_off">打开后，对方电脑的显示器全部黑屏、键盘鼠标不起作用，只有你看得到、操作得了（画面换成一块虚拟显示器）。断开连接后自动恢复</string>
-    <string name="privacy_off_mac">打开后，对方 Mac 的显示器全部黑屏、键盘鼠标和触控板不起作用，只有你看得到、操作得了。断开连接后自动恢复</string>
+    <string name="privacy_off_mac">打开后，对方 Mac 的显示器全部黑屏，只有你看得到、操作得了；它的键盘鼠标和触控板照常能用。断开连接后自动恢复</string>
     <string name="privacy_starting">正在打开：对方电脑正在换成虚拟显示器，要几秒钟</string>
     <string name="privacy_starting_mac">正在打开</string>
     <string name="privacy_on">已打开：对方的显示器全部黑屏、键盘鼠标不起作用。断开连接后自动恢复；断线时等你重连 30 秒，期间重连会接着保持</string>
+    <string name="privacy_on_mac">已打开：对方 Mac 的显示器全部黑屏，它的键盘鼠标和触控板照常能用。断开连接后自动恢复；断线时等你重连 30 秒，期间重连会接着保持</string>
     <string name="privacy_failed">防窥模式没能打开（%1$s），对方的屏幕已经恢复。可以再试一次</string>
     <string name="privacy_unavailable">对方电脑用不了：需要为所有用户安装 Airhand，并在安装时装上虚拟显示器驱动</string>
-    <string name="privacy_unavailable_mac">对方 Mac 用不了：要先在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand（挡住它的键盘鼠标要用到）</string>
+    <string name="privacy_unavailable_mac">对方 Mac 用不了：要先在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand（事件监听要用到）</string>
     <string name="privacy_not_allowed">对方电脑的设置不允许防窥模式（config.toml 里的 privacy_mode）</string>
     <string name="privacy_note">对方电脑前的人可以断开它的网络或者重启它来结束防窥模式</string>
 
