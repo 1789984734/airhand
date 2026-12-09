@@ -1419,13 +1419,14 @@ private fun ClipboardActions(session: RemoteSession, onDone: () -> Unit) {
 }
 
 /**
- * 防窥模式：对方所有的显示器黑屏，只有控制端看得到、操作得了（Windows 上对方的键盘鼠标也不起作用；和桌面版工具栏的盾牌菜单一样）。
- * 开关下面写着现在怎么样：正在打开、开着、没能打开的原因、开不了的原因
+ * 防窥模式：对方所有的显示器黑屏，只有控制端看得到、操作得了（对方的键盘鼠标照常能用，只是它看不到画面；
+ * 和桌面版工具栏的盾牌菜单一样）。开关下面写着现在怎么样：正在打开、开着、没能打开的原因、开不了的原因
  */
 @Composable
 private fun Privacy(session: RemoteSession, os: OsKind) {
     val state by session.privacyState.collectAsState()
     val detail by session.privacyDetail.collectAsState()
+    val hold by session.privacyHold.collectAsState()
     // 会话断了：对方还没重新说（重连上了接着显示，要不要开着已经在握手里告诉它了）
     val s = state ?: run {
         Text(
@@ -1457,6 +1458,15 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
             .clickable(enabled = s.usable) { session.setPrivacy(!s.active) }
             .padding(horizontal = 8.dp),
     )
+    // 挂机：对方支持才有（版本旧的被控端不说）；自己不打开防窥，只是不让它在远程控制结束后退出
+    hold?.let {
+        ToggleRow(
+            title = stringResource(R.string.privacy_hold),
+            desc = stringResource(R.string.privacy_hold_desc),
+            checked = it,
+            enabled = s.usable,
+        ) { v -> session.setPrivacyHold(v) }
+    }
     if (s.usable) {
         HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
         Text(

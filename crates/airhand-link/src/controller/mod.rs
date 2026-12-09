@@ -66,6 +66,8 @@
 //! 被控端用 [`SessionEvent::Privacy`] 说明它能不能开、开着没有（见 `airhand_proto::session` 的"防窥模式"），
 //! 界面用 [`Command::Privacy`] 打开、关闭。断线重连时界面在连接选项里带上它（[`ConnectOptions::privacy`]）：
 //! 被控端一开始就保持着，本机屏幕不会在重连的间隙露出来。
+//! 界面用 [`Command::PrivacyHold`] 打开、关闭挂机（远程控制结束后防窥一直开着），被控端用
+//! [`SessionEvent::PrivacyHold`] 告诉界面现在挂着没有。
 //!
 //! # 远程终端
 //!
@@ -242,6 +244,11 @@ pub enum Command {
         sid: u32,
         on: bool,
     },
+    /// 打开 / 关闭挂机：远程控制结束后防窥一直开着（见模块说明的"防窥模式"）。被控端不支持时什么也不做
+    PrivacyHold {
+        sid: u32,
+        on: bool,
+    },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
     Clipboard {
@@ -327,6 +334,7 @@ impl Command {
             | Command::Audio { sid, .. }
             | Command::Mic { sid, .. }
             | Command::Privacy { sid, .. }
+            | Command::PrivacyHold { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -691,6 +699,7 @@ impl ControllerService {
             }
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
             Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
+            Command::PrivacyHold { sid, on } => (sid, ControllerMsg::PrivacyHold { on }),
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;

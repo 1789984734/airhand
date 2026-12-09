@@ -153,7 +153,7 @@
 //!
 //! # 防窥模式
 //!
-//! 控制端可以让被控端的本机屏幕看不到画面、本机的键盘鼠标不起作用，只有控制端能看、能操作
+//! 控制端可以让被控端的本机屏幕看不到画面（本机的键盘鼠标照常能用），只有控制端能看
 //! （装了虚拟显示器驱动的 Windows 被控端、允许了"辅助功能"的 macOS 被控端支持）：
 //!
 //! * 被控端在 [`HostMsg::Hello`] 之后发 [`HostMsg::Privacy`]，说明现在能不能开、开着没有（[`PrivacyState`]），
@@ -161,7 +161,10 @@
 //! * 控制端用 [`ControllerMsg::Privacy`] 打开、关闭。开着是整台被控端的事：几个控制端看到的是同一个状态，
 //!   哪一个都能关；打开它的控制端都断开了，过一会儿（给它重连的时间）自动关闭；
 //! * 重连时控制端在握手的介绍里说要不要开着（[`crate::handshake::ControllerIntro::privacy`]）：被控端一开始就
-//!   保持防窥，本机屏幕不会在重连的间隙露出来。
+//!   保持防窥，本机屏幕不会在重连的间隙露出来；
+//! * **挂机**：控制端用 [`ControllerMsg::PrivacyHold`] 让防窥在远程控制结束后一直开着（不锁屏、不自动关闭），
+//!   被控端用 [`HostMsg::PrivacyHold`] 告诉控制端现在挂着没有。挂机不自己打开防窥：没有控制端开着防窥时什么也不做。
+//!   被控端上连按 5 次 Esc、或者控制端关掉防窥，都解除挂机。
 //!
 //! # 远程终端
 //!
@@ -280,6 +283,12 @@ pub enum HostMsg {
     /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(17)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermEvent>),
+    /// 挂机开着没有（见模块说明的"防窥模式"）。Hello 之后发一次，之后有变化再发；不支持的被控端不发
+    #[n(18)]
+    PrivacyHold {
+        #[n(0)]
+        on: bool,
+    },
 }
 
 open_enum! {
@@ -325,7 +334,7 @@ open_enum! {
     /// 被控端的防窥模式（见模块说明的"防窥模式"）。不认识的值（对方版本新增的）控制端当作不支持
     pub enum PrivacyState {
         /// 这台被控端还不能开：Windows 没有装虚拟显示器驱动，或者 Airhand 不是为所有用户安装的；
-        /// macOS 没有允许 Airhand 使用"辅助功能"（挡住本机的键盘鼠标要用到）
+        /// macOS 没有允许 Airhand 使用"辅助功能"（看着本机的键盘鼠标要用到）
         Unavailable = 0 => "unavailable",
         /// 被控端的设置不允许
         NotAllowed = 1 => "notAllowed",
@@ -333,7 +342,7 @@ open_enum! {
         Off = 2 => "off",
         /// 正在打开（Windows 换成虚拟显示器要几秒钟）
         Starting = 3 => "starting",
-        /// 开着：本机的显示器不显示画面，本机的键盘鼠标不起作用
+        /// 开着：本机的显示器不显示画面（本机的键盘鼠标照常能用，只是本机的人看不到画面）
         On = 4 => "on",
         /// 刚才没能打开（已经恢复原样），detail 给出原因
         Failed = 5 => "failed",
@@ -400,6 +409,7 @@ impl HostMsg {
             | HostMsg::Direct(_)
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
+            | HostMsg::PrivacyHold { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
             | HostMsg::Terminal(_) => SessionLane::Control,
@@ -780,6 +790,12 @@ pub enum ControllerMsg {
     /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(14)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermRequest>),
+    /// 打开 / 关闭挂机：远程控制结束后防窥一直开着（见模块说明的"防窥模式"）。被控端不支持时什么也不做
+    #[n(15)]
+    PrivacyHold {
+        #[n(0)]
+        on: bool,
+    },
 }
 
 impl ControllerMsg {
@@ -797,6 +813,7 @@ impl ControllerMsg {
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Privacy { .. }
+            | Self::PrivacyHold { .. }
             | Self::Terminal(_) => SessionLane::Control,
         }
     }
@@ -1454,6 +1471,16 @@ mod tests {
         assert_eq!(on.lane(), SessionLane::Control);
         let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&on).unwrap()).unwrap();
         assert!(matches!(back, ControllerMsg::Privacy { on: true }));
+
+        // 挂机
+        let hold = HostMsg::PrivacyHold { on: true };
+        assert_eq!(hold.lane(), SessionLane::Control);
+        let back: HostMsg = minicbor::decode(&minicbor::to_vec(&hold).unwrap()).unwrap();
+        assert!(matches!(back, HostMsg::PrivacyHold { on: true }));
+        let hold = ControllerMsg::PrivacyHold { on: false };
+        assert_eq!(hold.lane(), SessionLane::Control);
+        let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&hold).unwrap()).unwrap();
+        assert!(matches!(back, ControllerMsg::PrivacyHold { on: false }));
 
         // 按钮不认识的输入事件：解得出来，被控端不执行
         let e = InputEvent::MouseButton {

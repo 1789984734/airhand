@@ -306,6 +306,9 @@ pub enum SessionEvent {
         state: PrivacyState,
         detail: Option<String>,
     },
+    /// 被控端挂着机没有（见 [`super`] 的"防窥模式"）：远程控制结束后防窥一直开着。会话开始时一次，之后有变化再来。
+    /// 被控端不支持（版本旧）时不会有
+    PrivacyHold { on: bool },
     /// 被控端能不能接手柄（见 `airhand_proto::session` 的"手柄"）：会话开始时一次，之后有变化再来。
     /// 被控端不能接（手机）时不会有，界面也就不发手柄的输入。`detail`：出错时给排查问题用的技术信息（英文）
     Gamepad {
@@ -840,6 +843,9 @@ pub(super) async fn run(
                         PrivacyState::Unavailable
                     };
                     let _ = out.event(SessionEvent::Privacy { state, detail });
+                }
+                HostMsg::PrivacyHold { on } => {
+                    let _ = out.event(SessionEvent::PrivacyHold { on });
                 }
                 HostMsg::Gamepad { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不发手柄的输入）

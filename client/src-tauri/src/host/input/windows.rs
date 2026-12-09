@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::keymap::{self, Key};
 
-/// 注入的每个事件都带着的记号（`dwExtraInfo`）：防窥模式挡住本机键盘鼠标时，只放过带着它的注入输入
+/// 注入的每个事件都带着的记号（`dwExtraInfo`）：防窥模式看着本机的键盘鼠标时，带着它的注入输入不算本机的人
 /// （见 `host::virtual_display` 的 `block`）。别的程序也能注入输入（屏幕键盘、按键精灵），只看"是不是注入的"不够
 pub(crate) const INJECTED: usize = 0x4169_7248; // "AirH"
 

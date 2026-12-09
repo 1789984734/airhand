@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 
-use super::block::Blocker;
+use super::block::Watcher;
 use super::plan::{Plan, Step, Wants};
 use super::{HUB, Mode, device, fail, topology};
 use crate::host::desktop;
@@ -44,7 +44,7 @@ fn bump() {
 fn run() {
     info!("virtual display manager started");
     let mut plan = Plan::new(device::was_isolated());
-    let mut blocker: Option<Blocker> = None;
+    let mut watcher: Option<Watcher> = None;
     let mut enabled_at: Option<Instant> = None;
     let mut failures = 0u32;
     // 连着几次查不到显示设置了
@@ -65,10 +65,10 @@ fn run() {
         };
         // 要退出了：什么都不要了，恢复原样
         let wants = if stopping { Wants::default() } else { wants };
-        if wants.privacy && blocker.is_none() {
-            blocker = Some(Blocker::start());
+        if wants.privacy && watcher.is_none() {
+            watcher = Some(Watcher::start());
         } else if !wants.privacy {
-            blocker = None;
+            watcher = None;
         }
         desktop::follow();
         let facts = device::enabled().and_then(topology::facts);
@@ -238,7 +238,7 @@ fn run() {
         };
         wait(period);
     }
-    drop(blocker);
+    drop(watcher);
     let mut w = HUB.wants.lock().unwrap();
     w.running = false;
     w.on = false;

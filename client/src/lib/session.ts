@@ -178,6 +178,8 @@ export class RemoteSession implements GamepadTarget {
   privacyDetail: string | null = null;
   /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变。一开始看设置里的默认值 */
   privacyWanted = store.get().privacy;
+  /** 对方挂机开着没有（远程控制结束后防窥一直开着、不锁屏）；对方的版本旧、还没说时为 null：不显示这个开关 */
+  privacyHold: boolean | null = null;
   /** 对方能不能接本机的手柄（hello 之后对方会说）；对方不能接（手机、版本旧）、还没说时为 null：不发手柄 */
   gamepadState: GamepadSupport | null = null;
   /** 对方插不上虚拟手柄的原因（英文技术信息） */
@@ -435,6 +437,7 @@ export class RemoteSession implements GamepadTarget {
     // 防窥模式也一样：对方重新说。要不要在握手里就告诉它（下面的连接选项）
     this.privacyState = null;
     this.privacyDetail = null;
+    this.privacyHold = null;
     // 手柄也是：对方说了能接才发
     this.gamepadState = null;
     this.gamepadDetail = null;
@@ -702,6 +705,9 @@ export class RemoteSession implements GamepadTarget {
         this.privacyDetail = ev.detail;
         // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
         this.privacyWanted = ev.state === "on" || ev.state === "starting";
+        break;
+      case "privacyHold":
+        this.privacyHold = ev.on;
         break;
       case "gamepad": {
         const could = this.gamepadSendable;
@@ -1342,6 +1348,14 @@ export class RemoteSession implements GamepadTarget {
       this.privacyState = on ? "starting" : "off";
       this.privacyDetail = null;
     }
+    this.emit();
+  }
+
+  /** 打开 / 关闭对方的挂机：远程控制结束后防窥一直开着、不锁屏（对方电脑前的人连按 5 次 Esc 解除） */
+  setPrivacyHold(on: boolean) {
+    if (this.sid === null || this.privacyHold === null) return;
+    this.privacyHold = on;
+    this.command({ cmd: "privacyHold", sid: this.sid, on });
     this.emit();
   }
 

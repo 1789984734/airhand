@@ -396,13 +396,19 @@ impl Desktop {
         let Some(p) = self.screens.privacy() else {
             return Ok(());
         };
-        if self.privacy_sent.as_ref() == Some(&p) {
+        let sent = self.privacy_sent.as_ref();
+        if sent == Some(&p) {
             return Ok(());
         }
-        self.out.send(&HostMsg::Privacy {
-            state: p.state,
-            detail: p.detail.clone(),
-        })?;
+        if sent.map(|s| (&s.state, &s.detail)) != Some((&p.state, &p.detail)) {
+            self.out.send(&HostMsg::Privacy {
+                state: p.state,
+                detail: p.detail.clone(),
+            })?;
+        }
+        if sent.map(|s| s.hold) != Some(p.hold) {
+            self.out.send(&HostMsg::PrivacyHold { on: p.hold })?;
+        }
         self.privacy_sent = Some(p);
         Ok(())
     }
@@ -739,6 +745,10 @@ impl Platform for Desktop {
                 // 它结束了才会退出防窥（见 ending）
                 self.presence.confirmed(self.session_id);
                 self.screens.set_privacy(on);
+            }
+            Request::PrivacyHold(on) => {
+                self.presence.confirmed(self.session_id);
+                self.screens.set_hold(on);
             }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
             Request::Terminal(_) => {}

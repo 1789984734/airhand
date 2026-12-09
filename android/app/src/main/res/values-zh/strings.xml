@@ -376,19 +376,22 @@
     <string name="clipboard_default">连接后同步剪贴板</string>
     <string name="clipboard_default_desc">新连接一开始就把对方复制的内容放进本机剪贴板。已经连上的会话不受影响，可以在远程画面的菜单里单独开关</string>
 
-    <!-- 防窥模式（Windows、Mac 被控端）：对方的显示器黑屏，只有你看得到、操作得了；Windows 上对方的键盘鼠标也不起作用 -->
+    <!-- 防窥模式（Windows、Mac 被控端）：对方的显示器黑屏，只有你看得到、操作得了；对方的键盘鼠标照常能用（它看不到画面） -->
     <string name="privacy_toggle">防窥模式</string>
-    <string name="privacy_off">打开后，对方电脑的显示器全部黑屏、键盘鼠标不起作用，只有你看得到、操作得了（画面换成一块虚拟显示器）。断开连接后自动恢复</string>
+    <string name="privacy_off">打开后，对方电脑的显示器全部黑屏，只有你看得到、操作得了（画面换成一块虚拟显示器）；对方的键盘鼠标照常能用，只是它看不到画面。断开连接后自动恢复</string>
     <string name="privacy_off_mac">打开后，对方 Mac 的显示器全部黑屏，只有你看得到、操作得了；它的键盘鼠标和触控板照常能用。断开连接后自动恢复</string>
     <string name="privacy_starting">正在打开：对方电脑正在换成虚拟显示器，要几秒钟</string>
     <string name="privacy_starting_mac">正在打开</string>
-    <string name="privacy_on">已打开：对方的显示器全部黑屏、键盘鼠标不起作用。断开连接后自动恢复；断线时等你重连 30 秒，期间重连会接着保持</string>
+    <string name="privacy_on">已打开：对方的显示器全部黑屏，它的键盘鼠标还能用（只是看不到画面）。断开连接后自动恢复；断线时等你重连 30 秒，期间重连会接着保持</string>
     <string name="privacy_on_mac">已打开：对方 Mac 的显示器全部黑屏，它的键盘鼠标和触控板照常能用。断开连接后自动恢复；断线时等你重连 30 秒，期间重连会接着保持</string>
     <string name="privacy_failed">防窥模式没能打开（%1$s），对方的屏幕已经恢复。可以再试一次</string>
     <string name="privacy_unavailable">对方电脑用不了：需要为所有用户安装 Airhand，并在安装时装上虚拟显示器驱动</string>
     <string name="privacy_unavailable_mac">对方 Mac 用不了：要先在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand（事件监听要用到）</string>
     <string name="privacy_not_allowed">对方电脑的设置不允许防窥模式（config.toml 里的 privacy_mode）</string>
     <string name="privacy_note">对方电脑前的人可以断开它的网络或者重启它来结束防窥模式</string>
+    <!-- 挂机：远程控制结束后防窥一直开着、不锁屏 -->
+    <string name="privacy_hold">挂机</string>
+    <string name="privacy_hold_desc">打开后，远程控制结束时对方的防窥模式不退出、也不锁屏。对方电脑前的人连按 5 次 Esc、你关掉防窥模式，或者对方退出 Airhand，都会解除</string>
 
     <!-- 手柄：这台设备接着的手柄作为 Xbox 360 手柄插到对方电脑上 -->
     <string name="gamepads">手柄</string>

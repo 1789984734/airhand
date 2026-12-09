@@ -142,6 +142,11 @@ fn commands() -> Vec<(Value, Command)> {
             json!({ "cmd": "privacy", "sid": 3, "on": true }),
             Command::Privacy { sid: 3, on: true },
         ),
+        // 挂机：远程控制结束后防窥一直开着、不锁屏（对方要支持）
+        (
+            json!({ "cmd": "privacyHold", "sid": 3, "on": true }),
+            Command::PrivacyHold { sid: 3, on: true },
+        ),
         (
             json!({ "cmd": "clipboard", "sid": 3, "text": "hi" }),
             Command::Clipboard {

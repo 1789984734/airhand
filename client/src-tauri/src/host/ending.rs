@@ -19,6 +19,10 @@
 //!   **再退出防窥模式**。
 //!   反过来的话，本机的显示器恢复之后、锁屏之前，那一下本机的桌面就露出来了。
 //!
+//! **挂机**（控制端打开，见 `airhand_proto::session` 的"防窥模式"）：远程控制结束时**不锁屏、不退出防窥模式**，
+//! 本机的显示器一直黑着，直到被控端上连按 5 次 Esc（[`esc_pressed`]）、控制端关掉防窥、或者被控端退出。
+//! 挂机时本机有人按键、点鼠标也不结束它。
+//!
 //! 被控端停下来（退出、升级、卸载、关机）时还有远程控制（连着的、断线了在等的）也算结束：锁屏，
 //! 之后 `virtual_display::shutdown` 恢复本机的显示器（[`shutdown`]）。
 //!
@@ -40,6 +44,10 @@ pub const RECONNECT: Duration = Duration::from_secs(30);
 /// 本机的人按了键、点了鼠标（[`local_input`]）之后这么久里断线的控制端不等它重连：控制端的应用被杀掉时，
 /// 中转大约 10 秒后（QUIC 的空闲超时）才发现它不在了，这之前按的也算
 const PRESENT: Duration = Duration::from_secs(30);
+/// 挂机时本机的人连按这么多次 Esc（[`ESC_WINDOW`] 之内）就退出挂机
+const ESC_PRESSES: u32 = 5;
+/// 连按 Esc 的时间窗：从第一下算起
+const ESC_WINDOW: Duration = Duration::from_secs(3);
 
 /// 远程控制在不在、断线的在不在等（见模块说明）。纯逻辑，执行在 [`run`]
 #[derive(Debug, Default)]
@@ -223,9 +231,9 @@ fn leave(session_id: u64, clean: bool) {
     run(action);
 }
 
-/// 防窥开着时本机的人按键、点鼠标、滚滚轮（Windows 的低级钩子挡下、macOS 的事件监听看到，都在自己的线程上调用，
+/// 防窥开着时本机的人按键、点鼠标、滚滚轮（Windows 的低级钩子、macOS 的事件监听看到，都在自己的线程上调用，
 /// 见 `virtual_display`）：本机有人要用电脑。断线了在等重连的控制端不再等：一个会话都不剩了就锁屏、
-/// 退出防窥；还连着的控制端不管（见模块说明）
+/// 退出防窥；还连着的控制端不管（见模块说明）。挂着机时什么也不结束（见模块说明的"挂机"）
 pub fn local_input() {
     let action = state().local_input(Instant::now());
     if action != Action::Nothing {
@@ -237,10 +245,41 @@ pub fn local_input() {
     }
 }
 
+/// 挂机时本机的人连按 Esc：这一轮按了几下、第一下是什么时候（过了一轮就重新数）
+static ESC: LazyLock<Mutex<(u32, Option<Instant>)>> = LazyLock::new(Mutex::default);
+
+/// 本机的人按了一下 Esc（Windows 的低级钩子、macOS 的事件监听看到，见 `virtual_display`）：挂着机时
+/// [`ESC_WINDOW`] 之内连按 [`ESC_PRESSES`] 次就退出挂机（[`virtual_display::end_hold`]）；没挂着机时什么也不做
+pub fn esc_pressed() {
+    let now = Instant::now();
+    let count = {
+        let mut s = ESC.lock().unwrap();
+        let (count, first) = match s.1 {
+            Some(first) if now.duration_since(first) <= ESC_WINDOW => (s.0 + 1, first),
+            _ => (1, now),
+        };
+        *s = if count >= ESC_PRESSES {
+            (0, None)
+        } else {
+            (count, Some(first))
+        };
+        count
+    };
+    if count >= ESC_PRESSES && virtual_display::hold() {
+        info!("Esc pressed {ESC_PRESSES} times at the computer: ending the privacy hold");
+        // 管输入的线程要马上回到它的消息循环 / run loop：退出防窥要拿别的锁，放在自己的线程上
+        spawn(virtual_display::end_hold);
+    }
+}
+
 /// 做 `action`：要等的、要锁屏的（锁屏之后要等锁屏界面出来）放在自己的线程上，不挡会话的任务
 fn run(action: Action) {
     match action {
         Action::Nothing => {}
+        // 挂机：防窥一直开着，不锁屏（见模块说明）
+        Action::Release | Action::End if virtual_display::hold() => {
+            info!("the remote control ended, privacy mode stays on (hold)");
+        }
         Action::Release => virtual_display::release_privacy(),
         Action::Wait(epoch) => spawn(move || {
             std::thread::sleep(RECONNECT);

@@ -127,7 +127,7 @@ export default {
   "autostart.needsApproval": "要在系统设置里允许：点开关打开系统设置",
   "settings.remote": "被远程控制时",
   "lockOnEnd.title": "结束远程后锁屏",
-  "lockOnEnd.hint": "控制端断开后锁定这台电脑（断线的话等它重连 30 秒），防窥模式也随之退出",
+  "lockOnEnd.hint": "控制端断开后锁定这台电脑（断线的话等它重连 30 秒），防窥模式也随之退出（挂机时不锁屏）",
   "remoteTerminal.title": "允许远程终端",
   "remoteTerminal.hint": "配对过的设备可以不看画面，以登录的用户的身份在这台电脑上开命令行终端",
   "preventSleep.title": "不自动睡眠",
@@ -445,15 +445,18 @@ export default {
   "mic.local.noDevice": "本机没有可用的麦克风",
   "mic.local.failed": "无法打开本机麦克风",
 
-  // 防窥模式：对方的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了
+  // 防窥模式：对方的显示器黑屏，只有控制端看得到、操作得了；对方的键盘鼠标照常能用（它看不到画面）
   "privacy.toggle": "防窥模式",
-  "privacy.off": "打开后，对方电脑的显示器全部黑屏、键盘鼠标不起作用，只有你看得到、操作得了（画面换成一块虚拟显示器）。断开连接后自动恢复",
+  "privacy.off": "打开后，对方电脑的显示器全部黑屏，只有你看得到、操作得了（画面换成一块虚拟显示器）；对方的键盘鼠标照常能用，只是它看不到画面。断开连接后自动恢复",
   "privacy.starting": "正在打开：对方电脑正在换成虚拟显示器，要几秒钟",
-  "privacy.on": "已打开：对方电脑的显示器全部黑屏、键盘鼠标不起作用。断开连接 30 秒后自动恢复（期间重连会接着保持）",
+  "privacy.on": "已打开：对方电脑的显示器全部黑屏，它的键盘鼠标还能用（只是看不到画面）。断开连接 30 秒后自动恢复（期间重连会接着保持）",
   "privacy.failed": "没能打开（{detail}），对方的屏幕已经恢复。可以再试一次",
   "privacy.unavailable": "对方电脑用不了：需要为所有用户安装 Airhand，并在安装时装上虚拟显示器驱动",
   "privacy.notAllowed": "对方电脑的设置不允许防窥模式（config.toml 里的 privacy_mode）",
   "privacy.note": "对方电脑前的人可以断开它的网络或者重启它来结束防窥模式",
+  // 挂机：远程控制结束后防窥一直开着（见 client/src-tauri/src/host/ending.rs）
+  "privacy.hold": "挂机",
+  "privacy.holdHint": "打开后，远程控制结束时对方的防窥模式不退出、也不锁屏。对方电脑前的人连按 5 次 Esc、你关掉防窥模式，或者对方退出 Airhand，都会解除",
   // 对方是 Mac：显示器调黑、盖上黑窗口，不换虚拟显示器；它的键盘鼠标照常能用（见 client/src-tauri/src/host/virtual_display/curtain.rs）
   "privacy.offMac": "打开后，对方 Mac 的显示器全部黑屏，只有你看得到、操作得了；它的键盘鼠标和触控板照常能用。断开连接后自动恢复",
   "privacy.startingMac": "正在打开",

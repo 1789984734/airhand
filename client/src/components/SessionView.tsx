@@ -623,6 +623,22 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       onChange={(e) => s.setPrivacy(e.target.checked)}
                     />
                   </label>
+                  {s.privacyHold !== null && (
+                    // 挂机：对方支持才有（版本旧的被控端不说）；自己不打开防窥，只是不让它在远程控制结束后退出
+                    <label className={`dd-item toggle ${privacyUsable(s) ? "" : "disabled"}`}>
+                      <span>
+                        {t("privacy.hold")}
+                        <span className="muted small block">{t("privacy.holdHint")}</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        className="switch"
+                        checked={s.privacyHold}
+                        disabled={!privacyUsable(s)}
+                        onChange={(e) => s.setPrivacyHold(e.target.checked)}
+                      />
+                    </label>
+                  )}
                   {privacyUsable(s) && (
                     <>
                       <div className="dd-sep" />

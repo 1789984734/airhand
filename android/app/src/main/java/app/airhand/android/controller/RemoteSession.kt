@@ -130,6 +130,12 @@ class RemoteSession(
     /** 没能打开防窥的原因（英文技术信息，对方给的） */
     val privacyDetail = MutableStateFlow<String?>(null)
 
+    /**
+     * 对方挂机开着没有（远程控制结束后防窥一直开着、不锁屏；Hello 之后对方会说，之后有变化再说）。
+     * 对方不支持（旧版本）、还没说、重连的间隙里为 null：不显示这个开关
+     */
+    val privacyHold = MutableStateFlow<Boolean?>(null)
+
     /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持着。跟着对方说的状态变。一开始看设置里的默认值 */
     @Volatile
     private var privacyWanted = app.settings.value.privacy
@@ -586,6 +592,7 @@ class RemoteSession(
                 privacyDetail.value = e.optStringOrNull("detail")
                 privacyState.value = s
             }
+            "privacyHold" -> privacyHold.value = e.optBoolean("on")
             "gamepad" -> {
                 gamepadDetail.value = e.optStringOrNull("detail")
                 gamepadState.value = GamepadSupport.fromWire(e.optStringOrNull("state"))
@@ -618,6 +625,7 @@ class RemoteSession(
     private fun resetPrivacy() {
         privacyState.value = null
         privacyDetail.value = null
+        privacyHold.value = null
     }
 
     /** 现在能不能把手机上的文件放进对方的剪贴板（连着） */
@@ -752,7 +760,7 @@ class RemoteSession(
     }
 
     /**
-     * 打开 / 关闭对方的防窥模式：对方所有的显示器黑屏，只有控制端看得到、操作得了（Windows 上对方的键盘鼠标也不起作用）。
+     * 打开 / 关闭对方的防窥模式：对方所有的显示器黑屏，只有控制端看得到、操作得了（对方的键盘鼠标照常能用，只是它看不到画面）。
      * 先显示成正在打开 / 已关闭，对方换好了再说（Windows 换成虚拟显示器要几秒）。对方还没说它的状态时只记下来
      */
     fun setPrivacy(on: Boolean) {
@@ -764,6 +772,19 @@ class RemoteSession(
         command { Commands.privacy(it, on) }
         privacyDetail.value = null
         privacyState.value = if (on) PrivacyState.STARTING else PrivacyState.OFF
+    }
+
+    /**
+     * 打开 / 关闭对方的挂机：远程控制结束后防窥一直开着、不锁屏（对方电脑前的人连按 5 次 Esc 解除）。
+     * 挂机自己不打开防窥；对方不支持（[privacyHold] 为 null）时什么也不做
+     */
+    fun setPrivacyHold(on: Boolean) {
+        if (viewOnly) return
+        val s = privacyState.value
+        if (s != null && !s.usable) return
+        if (privacyHold.value == null || handle == 0L || sid < 0 || closed) return
+        privacyHold.value = on
+        command { Commands.privacyHold(it, on) }
     }
 
     @Synchronized

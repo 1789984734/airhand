@@ -121,7 +121,7 @@ const en: Record<MsgKey, Msg> = {
   "autostart.needsApproval": "Needs to be allowed in System Settings: click the switch to open it",
   "settings.remote": "While being controlled",
   "lockOnEnd.title": "Lock the screen when remote control ends",
-  "lockOnEnd.hint": "Locks this computer after the controller disconnects (if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode",
+  "lockOnEnd.hint": "Locks this computer after the controller disconnects (if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode (not while the privacy hold is on)",
   "remoteTerminal.title": "Allow remote terminal",
   "remoteTerminal.hint": "Paired devices can open a command-line terminal on this computer as the signed-in user, without the screen",
   "preventSleep.title": "Prevent automatic sleeping",
@@ -433,15 +433,18 @@ const en: Record<MsgKey, Msg> = {
   "mic.local.noDevice": "This computer has no microphone",
   "mic.local.failed": "Can't open this computer's microphone",
 
-  // Privacy mode: the remote monitors go blank and its keyboard and mouse stop working, only the controller sees and controls it
+  // Privacy mode: the remote monitors go blank, only the controller sees and controls it; the remote keyboard and mouse still work (it can't see anything)
   "privacy.toggle": "Privacy mode",
-  "privacy.off": "Blanks all of the remote computer's monitors and disables its keyboard and mouse, so only you can see and control it (the picture moves to a virtual display). Turns off by itself after you disconnect",
+  "privacy.off": "Blanks all of the remote computer's monitors, so only you can see and control it (the picture moves to a virtual display); its keyboard and mouse still work, it just can't see anything. Turns off by itself after you disconnect",
   "privacy.starting": "Turning on: the remote computer is switching to a virtual display, this takes a few seconds",
-  "privacy.on": "On: the remote computer's monitors are blank and its keyboard and mouse don't work. Turns off 30 seconds after you disconnect (reconnecting in time keeps it on)",
+  "privacy.on": "On: the remote computer's monitors are blank and its keyboard and mouse still work (it just can't see anything). Turns off 30 seconds after you disconnect (reconnecting in time keeps it on)",
   "privacy.failed": "Couldn't turn it on ({detail}), the remote screen is back to normal. You can try again",
   "privacy.unavailable": "Not available on the remote computer: Airhand has to be installed for all users, together with the virtual display driver",
   "privacy.notAllowed": "The remote computer's settings don't allow privacy mode (privacy_mode in config.toml)",
   "privacy.note": "Someone at the remote computer can end privacy mode by disconnecting it from the network or restarting it",
+  // Hold: privacy mode stays on after remote control ends (see client/src-tauri/src/host/ending.rs)
+  "privacy.hold": "Hold",
+  "privacy.holdHint": "Keeps the remote computer's privacy mode on after remote control ends, without locking its screen. It ends when someone at that computer presses Esc 5 times, when you turn privacy mode off, or when Airhand quits there",
   // The remote computer is a Mac: its displays are blanked and covered, no virtual display; its keyboard and mouse still work (see client/src-tauri/src/host/virtual_display/curtain.rs)
   "privacy.offMac": "Blanks all of the remote Mac's displays, so only you can see and control it; its keyboard, mouse and trackpad still work. Turns off by itself after you disconnect",
   "privacy.startingMac": "Turning on",

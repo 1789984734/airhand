@@ -15,7 +15,8 @@
 //!   工作，本机的人看着控制端的画面就能操作。它看到本机硬件来的输入（事件源是 `HIDSystemState` 的：键盘、鼠标、
 //!   触控板，媒体键、手势也是）时记下按键、点鼠标、滚动（移动鼠标不算：桌子被碰一下也会动），告诉 `host::ending`：
 //!   本机有人要用电脑，断线的控制端不再等它重连（见 `ending::local_input`；回调里只记一下，监听的线程每 [`TICK`]
-//!   看一眼）。被控端自己注入的（事件源带着 [`INJECTED`] 记号）和别的程序合成的不算。要"辅助功能"权限（注入输入
+//!   看一眼）。被控端自己注入的（事件源带着 [`INJECTED`] 记号）和别的程序合成的不算。挂机时连按 5 次 Esc 退出挂机
+//!   （见 `host::ending::esc_pressed`）。要"辅助功能"权限（注入输入
 //!   本来就要它，没有就开不了：[`usable`]）。系统停用了监听（回调超时、本机输入太多）马上重新启用。
 //!   看不到的：密码框有焦点时（"安全输入"）键盘事件不经过事件监听；
 //! * 补屏的虚拟显示器（见 [`super::mac`]）不用调黑、不用盖：本机的人看不到它。
@@ -28,7 +29,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ptr::{NonNull, null_mut};
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -65,6 +66,10 @@ const MAX_COVERS: usize = 32;
 
 /// 本机的人按键、点鼠标、滚动（见模块说明）：回调里只记一下，监听的线程再告诉 `ending`
 static PRESSED: AtomicBool = AtomicBool::new(false);
+/// 本机的人按了几下 Esc（按着不放的重复不算，见 [`escape`]）：回调里只记数，监听的线程再告诉 `ending`
+static ESC: AtomicU32 = AtomicU32::new(0);
+/// Esc 键的键码（`kVK_Escape`）
+const ESCAPE: i64 = 53;
 
 /// 看的事件：键盘、鼠标、触控板。`CGEventType` 里有的，加上只有 `NSEvent` 才有名字的几种
 const KINDS: [u32; 26] = [
@@ -232,11 +237,15 @@ fn watch_input(stop: &AtomicBool, started: mpsc::Sender<Result<()>>) {
     info!("privacy mode: watching the local keyboard and mouse (they still work)");
     // 上一次防窥留下的不算
     PRESSED.store(false, Ordering::Relaxed);
+    ESC.store(0, Ordering::Relaxed);
     while !stop.load(Ordering::Acquire) {
         tap.keep_enabled();
         CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, TICK.as_secs_f64(), false);
         if PRESSED.swap(false, Ordering::Relaxed) {
             crate::host::ending::local_input();
+        }
+        for _ in 0..ESC.swap(0, Ordering::Relaxed) {
+            crate::host::ending::esc_pressed();
         }
     }
     drop(tap);
@@ -391,6 +400,16 @@ fn presses(e: &Seen) -> bool {
         )
 }
 
+/// 本机的人按了一下 Esc（按着不放的重复不算）：挂机时连按 5 次退出挂机（见 `host::ending::esc_pressed`）
+fn escape(e: &Seen, ev: &CGEvent) -> bool {
+    let field = |f| CGEvent::integer_value_field(Some(ev), f);
+    e.local
+        && !e.ours
+        && CGEventType(e.kind) == CGEventType::KeyDown
+        && field(CGEventField::KeyboardEventKeycode) == ESCAPE
+        && field(CGEventField::KeyboardEventAutorepeat) == 0
+}
+
 /// 装在线程的 run loop 上的事件监听。丢掉时撤掉
 struct Tap {
     port: CFRetained<CFMachPort>,
@@ -482,6 +501,9 @@ unsafe extern "C-unwind" fn filter(
     };
     if presses(&seen) {
         PRESSED.store(true, Ordering::Relaxed);
+    }
+    if escape(&seen, ev) {
+        ESC.fetch_add(1, Ordering::Relaxed);
     }
     pass
 }

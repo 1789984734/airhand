@@ -157,6 +157,8 @@ pub enum Request {
     Mic(bool),
     /// 打开 / 关闭防窥模式（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
     Privacy(bool),
+    /// 打开 / 关闭挂机：远程控制结束后防窥一直开着（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
+    PrivacyHold(bool),
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
 }
