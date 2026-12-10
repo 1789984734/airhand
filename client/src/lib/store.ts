@@ -1,8 +1,20 @@
 // 全局状态：标签（主页 / 多屏总览 / 会话）、设置页、我的设备、本机（被控端）、服务器状态等。
-// "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式是这台电脑自己显示的偏好，
-// 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
+// "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式以及新连接默认的
+// 防窥模式、剪贴板同步是这台电脑自己的偏好，和对方无关：桌面版记在 config.toml 里（控制台的 WebView 不保存网页数据，
+// 见 api.consolePrefs），网页版记在浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import type { AppInfo, Codec, HostState, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
+import {
+  api,
+  type AppInfo,
+  type Codec,
+  type ConsolePrefs,
+  type HostState,
+  type Problem,
+  type QualitySettings,
+  type SavedDevice,
+  type ServerState,
+  type UpdateStatus,
+} from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
@@ -109,57 +121,56 @@ const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const PRIVACY_KEY = "airhand.privacy";
 const CLIPBOARD_KEY = "airhand.clipboardSync";
 
-/** 上次选的画面增强（读不到就是关） */
-export function loadEnhance(): EnhanceLevel {
-  try {
-    const v = globalThis.localStorage?.getItem(ENHANCE_KEY);
-    return ENHANCE_LEVELS.find((l) => l === v) ?? "off";
-  } catch {
-    return "off";
-  }
+/** 网页版：上次选的显示偏好（读不到、或者存的不是认识的取值，就是默认的） */
+function loadLocalPrefs(): ConsolePrefs {
+  const get = (key: string) => {
+    try {
+      return globalThis.localStorage?.getItem(key) ?? null;
+    } catch {
+      // 浏览器不让用存储：当作没存过
+      return null;
+    }
+  };
+  const enhance = get(ENHANCE_KEY);
+  const scrollStyle = get(SCROLL_STYLE_KEY);
+  return {
+    enhance: ENHANCE_LEVELS.find((l) => l === enhance) ?? "off",
+    localCursor: get(LOCAL_CURSOR_KEY) !== "0",
+    scrollStyle: SCROLL_STYLES.find((m) => m === scrollStyle) ?? "auto",
+    privacyDefault: get(PRIVACY_KEY) === "1",
+    clipboardSync: get(CLIPBOARD_KEY) !== "0",
+  };
 }
 
-/** 本地光标的设置（读不到就是打开） */
-export function loadLocalCursor(): boolean {
-  try {
-    return globalThis.localStorage?.getItem(LOCAL_CURSOR_KEY) !== "0";
-  } catch {
-    return true;
-  }
+/** 状态里的显示偏好 */
+function prefsOf(s: State): ConsolePrefs {
+  return {
+    enhance: s.enhance,
+    localCursor: s.localCursor,
+    scrollStyle: s.scrollStyle,
+    privacyDefault: s.privacy,
+    clipboardSync: s.clipboardSync,
+  };
 }
 
-/** 滚屏方式的设置（读不到就是自动滚动） */
-export function loadScrollStyle(): ScrollStyle {
-  try {
-    const v = globalThis.localStorage?.getItem(SCROLL_STYLE_KEY);
-    return SCROLL_STYLES.find((m) => m === v) ?? "auto";
-  } catch {
-    return "auto";
+/**
+ * 记下显示偏好（`patch`：这次改了哪一项，其余按现在的）。桌面版写进 config.toml（控制台的 WebView 不保存网页数据，
+ * 见 api.consolePrefs），网页版写进 localStorage
+ */
+function savePrefs(patch: Partial<ConsolePrefs>) {
+  const prefs = { ...prefsOf(state), ...patch };
+  if (api.consolePrefs) {
+    void api.consolePrefs.save(prefs).catch(() => {
+      // 存不了：只在这次有效
+    });
+    return;
   }
-}
-
-/** 新连接默认开不开防窥模式（读不到就是关） */
-export function loadPrivacy(): boolean {
   try {
-    return globalThis.localStorage?.getItem(PRIVACY_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-/** 新连接默认同步不同步剪贴板（读不到就是同步） */
-export function loadClipboardSync(): boolean {
-  try {
-    return globalThis.localStorage?.getItem(CLIPBOARD_KEY) !== "0";
-  } catch {
-    return true;
-  }
-}
-
-/** 记下这台电脑的显示偏好 */
-function saveLocal(key: string, value: string) {
-  try {
-    globalThis.localStorage?.setItem(key, value);
+    globalThis.localStorage?.setItem(ENHANCE_KEY, prefs.enhance);
+    globalThis.localStorage?.setItem(LOCAL_CURSOR_KEY, prefs.localCursor ? "1" : "0");
+    globalThis.localStorage?.setItem(SCROLL_STYLE_KEY, prefs.scrollStyle);
+    globalThis.localStorage?.setItem(PRIVACY_KEY, prefs.privacyDefault ? "1" : "0");
+    globalThis.localStorage?.setItem(CLIPBOARD_KEY, prefs.clipboardSync ? "1" : "0");
   } catch {
     // 存不了（例如浏览器禁用了存储）：只在这次有效
   }
@@ -173,6 +184,8 @@ export const emptyDraft = (): Draft => ({
   busy: false,
   error: null,
 });
+
+const initial = loadLocalPrefs();
 
 let state: State = {
   sessions: [],
@@ -193,11 +206,12 @@ let state: State = {
   update: null,
   decoders: ["h264"],
   immersive: false,
-  enhance: loadEnhance(),
-  localCursor: loadLocalCursor(),
-  scrollStyle: loadScrollStyle(),
-  privacy: loadPrivacy(),
-  clipboardSync: loadClipboardSync(),
+  // 桌面版：界面出来之前换成 config.toml 里的（见 main.tsx、setPrefs）
+  enhance: initial.enhance,
+  localCursor: initial.localCursor,
+  scrollStyle: initial.scrollStyle,
+  privacy: initial.privacyDefault,
+  clipboardSync: initial.clipboardSync,
 };
 
 const listeners = new Set<() => void>();
@@ -290,35 +304,44 @@ export const store = {
   /** 画面增强：记下来，所有会话马上按它重画 */
   setEnhance: (enhance: EnhanceLevel) => {
     if (enhance === state.enhance) return;
-    saveLocal(ENHANCE_KEY, enhance);
     set({ enhance });
+    savePrefs({ enhance });
     for (const s of state.sessions.filter(isDesktop)) s.refreshLayout();
   },
   /** 画面里有光标时显不显示本机的光标：记下来，所有会话马上换指针 */
   setLocalCursor: (localCursor: boolean) => {
     if (localCursor === state.localCursor) return;
-    saveLocal(LOCAL_CURSOR_KEY, localCursor ? "1" : "0");
     set({ localCursor });
+    savePrefs({ localCursor });
     for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
   },
   /** 滚屏方式：记下来，下一次移动指针时生效 */
   setScrollStyle: (scrollStyle: ScrollStyle) => {
     if (scrollStyle === state.scrollStyle) return;
-    saveLocal(SCROLL_STYLE_KEY, scrollStyle);
     set({ scrollStyle });
+    savePrefs({ scrollStyle });
   },
   /** 防窥模式的默认值：记下来，之后新建的会话一开始就要对方开着防窥 */
   setPrivacy: (privacy: boolean) => {
     if (privacy === state.privacy) return;
-    saveLocal(PRIVACY_KEY, privacy ? "1" : "0");
     set({ privacy });
+    savePrefs({ privacyDefault: privacy });
   },
   /** 剪贴板同步的默认值：记下来，之后新建的会话一开始同步剪贴板 */
   setClipboardSync: (clipboardSync: boolean) => {
     if (clipboardSync === state.clipboardSync) return;
-    saveLocal(CLIPBOARD_KEY, clipboardSync ? "1" : "0");
     set({ clipboardSync });
+    savePrefs({ clipboardSync });
   },
+  /** 读到的显示偏好（桌面版：config.toml 里的，见 api.consolePrefs）：只换状态，不回写 */
+  setPrefs: (prefs: ConsolePrefs) =>
+    set({
+      enhance: prefs.enhance,
+      localCursor: prefs.localCursor,
+      scrollStyle: prefs.scrollStyle,
+      privacy: prefs.privacyDefault,
+      clipboardSync: prefs.clipboardSync,
+    }),
 
   // ── 标签 ──
 

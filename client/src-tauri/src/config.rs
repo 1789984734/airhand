@@ -13,7 +13,8 @@
 //!   （固定不变，见 `airhand_proto::signal` 的"固定控制码"）、控制台的"我的设备"（见 [`crate::devices`]），
 //!   Windows 上还有开机自动启动（macOS 上是登录时自动启动的记录，见 [`autostart_default_pending`]），
 //!   托盘菜单、控制台里选的界面语言（`language`，见 [`crate::i18n`]），托盘菜单里切换的结束远程后锁屏（`lock_on_end`）、允许远程终端（`remote_terminal`）、不自动睡眠（`prevent_sleep`，macOS）、远程控制时暂停隔空投送（`pause_awdl`，macOS），
-//!   托盘菜单、控制台里选的更新通道和要不要自动检查更新（`update_channel`、`check_updates`，见 [`crate::update`]）。所有数据都只在这一个文件里。位置（见 [`path`]）：
+//!   托盘菜单、控制台里选的更新通道和要不要自动检查更新（`update_channel`、`check_updates`，见 [`crate::update`]），
+//!   控制台自己的显示偏好（`console_*`，见 [`ConsolePrefs`]）。所有数据都只在这一个文件里。位置（见 [`path`]）：
 //!   * Windows：程序所在目录（安装目录）。为所有用户安装时文件由系统服务里的被控端维护（见 [`crate::winsvc`]），
 //!     托盘进程没有写权限，控制台保存设备时经命名管道交给它写；仅为当前用户安装时（见 `crate::winsvc::user`）
 //!     安装目录在用户自己的目录里，由托盘进程维护；
@@ -789,8 +790,8 @@ fn last() -> MutexGuard<'static, Option<String>> {
 }
 
 /// 按模板（默认配置）生成配置文件的内容。`before` 是文件被删掉之前的内容：只能手动改的设置（`privacy_mode`）回到默认，
-/// 界面里改的设置和状态接着用——服务器地址和指纹、开机自动启动（Windows）、选过的界面语言、结束远程后锁屏、不自动睡眠、
-/// 远程控制时暂停隔空投送、本机的控制码、我的设备。只搬值，模板里的说明和顺序不动
+/// 界面里改的设置和状态接着用——服务器地址和指纹、开机自动启动（Windows）、选过的界面语言、控制台的显示偏好、
+/// 结束远程后锁屏、不自动睡眠、远程控制时暂停隔空投送、本机的控制码、我的设备。只搬值，模板里的说明和顺序不动
 fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     let mut doc: DocumentMut = template().parse()?;
     let Some(old) = before.and_then(|t| t.parse::<DocumentMut>().ok()) else {
@@ -849,6 +850,11 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     }
     if let Some(on) = old.get("check_updates").and_then(Item::as_bool) {
         put_check_updates(&mut doc, on);
+    }
+    // 控制台的显示偏好：之前在控制台里改过才带上（文件里没有这几项、或者都是默认值时不用写）
+    let prefs = console_prefs_of(&old);
+    if prefs != ConsolePrefs::default() {
+        put_console_prefs(&mut doc, &prefs);
     }
     #[cfg(target_os = "linux")]
     {
@@ -1300,6 +1306,131 @@ fn vaapi_device_note() -> String {
     tr!(
         "# Linux VA-API 指定渲染节点（如 \"/dev/dri/renderD128\"），修改后需重启 Airhand\n",
         "# Linux VA-API render node override (e.g. \"/dev/dri/renderD128\"; restart Airhand after changing)\n"
+    )
+}
+
+/// 控制台自己的显示偏好（这台电脑怎么显示，和对方无关）：画面增强、本地光标、滚屏方式，以及新连接一开始
+/// 要不要对方开防窥模式、同不同步剪贴板。
+///
+/// 桌面版的控制台窗口不保存任何网页数据（隐私模式、临时的数据目录，见 `crate::ephemeral`），localStorage 存不住，
+/// 所以记在 config.toml 里：控制台里切换时写入（[`save_console_prefs`]），打开控制台时读出（[`console_prefs`]）。
+/// 网页版控制台没有这个文件，记在浏览器的 localStorage 里
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsolePrefs {
+    /// 画面增强：`"off"`（默认）、`"low"`、`"medium"`、`"high"`
+    pub enhance: String,
+    /// 画面里有光标时显不显示本机的光标（默认显示）
+    pub local_cursor: bool,
+    /// 滚屏方式：`"auto"`（默认）、`"bar"`、`"edge"`
+    pub scroll_style: String,
+    /// 新连接一开始要不要对方开防窥模式（默认不开）
+    pub privacy_default: bool,
+    /// 新连接一开始同不同步剪贴板（默认同步）
+    pub clipboard_sync: bool,
+}
+
+/// 画面增强的取值（和 `client/src/lib/enhance.ts` 的 `ENHANCE_LEVELS` 相同）
+const ENHANCE_LEVELS: [&str; 4] = ["off", "low", "medium", "high"];
+/// 滚屏方式的取值（和 `client/src/lib/scroll-style.ts` 的 `SCROLL_STYLES` 相同）
+const SCROLL_STYLES: [&str; 3] = ["auto", "bar", "edge"];
+
+impl Default for ConsolePrefs {
+    fn default() -> Self {
+        Self {
+            enhance: ENHANCE_LEVELS[0].to_string(),
+            local_cursor: true,
+            scroll_style: SCROLL_STYLES[0].to_string(),
+            privacy_default: false,
+            clipboard_sync: true,
+        }
+    }
+}
+
+impl ConsolePrefs {
+    /// 不认识的取值换成默认的（手动改过的配置文件，或者比这里新的控制台）
+    fn normalized(mut self) -> Self {
+        let d = Self::default();
+        if !ENHANCE_LEVELS.contains(&self.enhance.as_str()) {
+            warn!("config.toml: unknown console_enhance {:?}, using the default", self.enhance);
+            self.enhance = d.enhance;
+        }
+        if !SCROLL_STYLES.contains(&self.scroll_style.as_str()) {
+            warn!("config.toml: unknown console_scroll_style {:?}, using the default", self.scroll_style);
+            self.scroll_style = d.scroll_style;
+        }
+        self
+    }
+}
+
+/// 控制台的显示偏好（见 [`ConsolePrefs`]）。每次都读现在的配置文件：托盘进程可能已经运行了很久，
+/// 进程启动时读到的 [`settings`] 里没有这些
+pub fn console_prefs() -> ConsolePrefs {
+    read_text()
+        .and_then(|text| text.parse::<DocumentMut>().ok())
+        .map(|doc| console_prefs_of(&doc))
+        .unwrap_or_default()
+}
+
+/// 文件里记着的显示偏好（没有的项用默认的）
+fn console_prefs_of(doc: &DocumentMut) -> ConsolePrefs {
+    let mut p = ConsolePrefs::default();
+    if let Some(v) = doc.get("console_enhance").and_then(|v| v.as_str()) {
+        p.enhance = v.to_string();
+    }
+    if let Some(v) = doc.get("console_local_cursor").and_then(|v| v.as_bool()) {
+        p.local_cursor = v;
+    }
+    if let Some(v) = doc.get("console_scroll_style").and_then(|v| v.as_str()) {
+        p.scroll_style = v.to_string();
+    }
+    if let Some(v) = doc.get("console_privacy_default").and_then(|v| v.as_bool()) {
+        p.privacy_default = v;
+    }
+    if let Some(v) = doc.get("console_clipboard_sync").and_then(|v| v.as_bool()) {
+        p.clipboard_sync = v;
+    }
+    p.normalized()
+}
+
+/// 保存控制台的显示偏好（控制台里切换的）。Windows 安装版：配置文件由服务里的被控端维护，
+/// 经命名管道交给它写（见 `winsvc::ipc` 的 `ToAgent::SetConsolePrefs`）
+pub fn save_console_prefs(prefs: &ConsolePrefs) -> Result<()> {
+    let prefs = prefs.clone().normalized();
+    edit(|doc| {
+        put_console_prefs(doc, &prefs);
+        Ok(())
+    })
+}
+
+/// 写入 `console_*`（模板里没有：加上时带一段说明，五项写在一起）
+fn put_console_prefs(doc: &mut DocumentMut, p: &ConsolePrefs) {
+    put_setting(
+        doc,
+        "console_enhance",
+        toml_edit::value(p.enhance.as_str()),
+        console_prefs_note,
+    );
+    for (key, value) in [
+        ("console_local_cursor", toml_edit::value(p.local_cursor)),
+        ("console_scroll_style", toml_edit::value(p.scroll_style.as_str())),
+        ("console_privacy_default", toml_edit::value(p.privacy_default)),
+        ("console_clipboard_sync", toml_edit::value(p.clipboard_sync)),
+    ] {
+        // 新加的紧跟在上一项后面（说明只在第一项上面写一次，中间也不空行）；已经有的只改值
+        let fresh = doc.get(key).is_none();
+        put_setting(doc, key, value, || String::new());
+        if fresh && let Some(mut k) = doc.as_table_mut().key_mut(key) {
+            k.leaf_decor_mut().set_prefix("");
+        }
+    }
+}
+
+/// `console_*` 前面的说明
+fn console_prefs_note() -> String {
+    tr!(
+        "# 控制台自己的显示偏好（这台电脑怎么显示，和对方无关），在控制台的显示方式菜单、设置里切换时记下：\n# console_enhance 画面增强：\"off\"（默认）、\"low\"、\"medium\"、\"high\"；console_local_cursor：画面里有光标时显不显示本机的光标（默认显示）；\n# console_scroll_style 滚屏方式：\"auto\"（默认）、\"bar\"、\"edge\"；console_privacy_default、console_clipboard_sync：新连接一开始要不要对方开防窥模式（默认不开）、同不同步剪贴板（默认同步）\n",
+        "# The console's own display preferences (how this computer shows the picture; nothing to do with the other side), saved when you switch them in the console's display menu or settings:\n# console_enhance picture enhancement: \"off\" (the default), \"low\", \"medium\", \"high\"; console_local_cursor: whether to show the local cursor when the picture has one (shown by default);\n# console_scroll_style scrolling: \"auto\" (the default), \"bar\", \"edge\"; console_privacy_default, console_clipboard_sync: whether new connections start with privacy mode on (off by default) and clipboard sync on (on by default)\n"
     )
 }
 
@@ -1917,6 +2048,64 @@ mod tests {
         put_lock_on_end(&mut doc, false);
         let again = regenerate(Some(&doc.to_string())).unwrap().to_string();
         assert!(!parse(&again).unwrap().lock_on_end);
+    }
+
+    /// 控制台的显示偏好（画面增强、本地光标、滚屏方式、新连接默认的防窥模式 / 剪贴板同步）：模板里没有，
+    /// 在控制台里切换时记下，五项写在一起、带一段说明，之后只改值；文件被删掉重新生成时接着用；
+    /// 不认识的取值按默认的来
+    #[test]
+    fn console_prefs_are_saved() {
+        let tpl = template();
+        assert!(!tpl.contains("console_enhance"));
+        assert_eq!(
+            console_prefs_of(&tpl.parse().unwrap()),
+            ConsolePrefs::default()
+        );
+
+        let prefs = ConsolePrefs {
+            enhance: "high".into(),
+            local_cursor: false,
+            scroll_style: "edge".into(),
+            privacy_default: true,
+            clipboard_sync: false,
+        };
+        let mut doc: DocumentMut = tpl.parse().unwrap();
+        put_console_prefs(&mut doc, &prefs);
+        let text = doc.to_string();
+        let note = console_prefs_note();
+        let note = note.lines().next().unwrap();
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("missing {s:?}"));
+        assert!(at(note) < at("console_enhance = \"high\""));
+        assert!(
+            text.contains(
+                "console_enhance = \"high\"\nconsole_local_cursor = false\nconsole_scroll_style = \"edge\"\nconsole_privacy_default = true\nconsole_clipboard_sync = false\n"
+            ),
+            "unexpected layout:\n{text}"
+        );
+        assert!(at("console_clipboard_sync = false") < at("[code]"));
+        assert_eq!(console_prefs_of(&text.parse().unwrap()), prefs);
+
+        // 再保存一次：只改值，说明只有一份
+        let changed = ConsolePrefs {
+            enhance: "low".into(),
+            ..prefs.clone()
+        };
+        let mut doc: DocumentMut = text.parse().unwrap();
+        put_console_prefs(&mut doc, &changed);
+        let text = doc.to_string();
+        assert_eq!(text.matches(note).count(), 1);
+        assert_eq!(text.matches("console_enhance = ").count(), 1);
+        assert_eq!(console_prefs_of(&text.parse().unwrap()), changed);
+
+        let again = regenerate(Some(&text)).unwrap().to_string();
+        assert_eq!(console_prefs_of(&again.parse().unwrap()), changed);
+
+        // 不认识的取值（手动改的、或者以后的控制台新加的）：按默认的来
+        let unknown: DocumentMut =
+            "console_enhance = \"ultra\"\nconsole_scroll_style = \"warp\"\nconsole_local_cursor = \"yes\"\n"
+                .parse()
+                .unwrap();
+        assert_eq!(console_prefs_of(&unknown), ConsolePrefs::default());
     }
 
     /// 远程终端默认允许（模板里没有这一项）；在托盘里关掉时记下，带一段说明；文件被删掉重新生成时接着用。

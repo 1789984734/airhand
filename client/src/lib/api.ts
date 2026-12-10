@@ -14,8 +14,10 @@ import { isTauri } from "@tauri-apps/api/core";
 import { tauriBackend } from "./backend/tauri";
 import { webBackend } from "./backend/web";
 import type { MediaView, ViewOutput } from "./console";
+import type { EnhanceLevel } from "./enhance";
 import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
+import type { ScrollStyle } from "./scroll-style";
 import type { ThemePref } from "./theme";
 
 export type Codec = "h264" | "h265" | "av1";
@@ -594,6 +596,21 @@ export interface PopoutFrames {
   close(label: string): Promise<void>;
 }
 
+/**
+ * 控制台自己的显示偏好（这台电脑怎么显示，和对方无关，见 store.ts）。
+ * 桌面版记在 config.toml（控制台的 WebView 不保存网页数据，localStorage 存不住；见 src-tauri/src/config.rs 的
+ * ConsolePrefs），网页版记在浏览器的 localStorage
+ */
+export interface ConsolePrefs {
+  enhance: EnhanceLevel;
+  localCursor: boolean;
+  scrollStyle: ScrollStyle;
+  /** 新连接一开始要不要对方开防窥模式 */
+  privacyDefault: boolean;
+  /** 新连接一开始同不同步剪贴板 */
+  clipboardSync: boolean;
+}
+
 /** 控制台与控制端服务之间的通道。会话的部分两种运行方式共用（console.ts 的 ConsoleLink） */
 export interface Backend {
   /** desktop = 桌面版（Tauri 窗口）；web = 网页版（浏览器） */
@@ -625,6 +642,11 @@ export interface Backend {
   setLanguage(lang: Lang): Promise<void>;
   /** 记下选的外观（桌面版：config.toml，窗口本身也跟着换；网页版：localStorage）。界面由 theme.ts 切换 */
   setTheme(theme: ThemePref): Promise<void>;
+  /** 控制台自己的显示偏好（只有桌面版：config.toml；网页版用 localStorage，见 store.ts） */
+  readonly consolePrefs?: {
+    load(): Promise<ConsolePrefs>;
+    save(prefs: ConsolePrefs): Promise<void>;
+  };
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */

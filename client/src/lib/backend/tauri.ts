@@ -8,6 +8,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   Backend,
+  ConsolePrefs,
   HostState,
   LocalHost,
   PopoutFrames,
@@ -80,6 +81,12 @@ const host: LocalHost = {
   run: (action) => invoke<void>("app_action", { action }),
 };
 
+/** 控制台自己的显示偏好（见 src-tauri/src/config.rs 的 ConsolePrefs）：控制台的 WebView 不保存网页数据，记在 config.toml 里 */
+const consolePrefs = {
+  load: () => invoke<ConsolePrefs>("console_prefs"),
+  save: (prefs: ConsolePrefs) => invoke<void>("set_console_prefs", { prefs }),
+};
+
 class DesktopConsole extends ConsoleLink implements Backend {
   readonly kind = "desktop" as const;
   readonly frame = windowFrame();
@@ -87,6 +94,7 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly updates = updates;
   readonly serverSettings = serverSettings;
   readonly host = host;
+  readonly consolePrefs = consolePrefs;
 
   constructor() {
     super(() => invoke<string>("console_url"));
