@@ -1368,12 +1368,15 @@ fn watch_permissions(hub: StatusHub) {
 /// macOS：再查一次登录时自动启动的状态（用户在系统设置里改了之后）。设置里显示着这一项（见 `status::autostart`），
 /// 所以在用户要看的之前查：主窗口被激活时。
 ///
-/// 不能定时查：每问一次，系统的后台任务管理（backgroundtaskmanagementd）都要把可执行文件重新校验一遍，
-/// 整读一遍（现在约 12 MB）。之前每 2 秒问一次，有人 11 小时读了 236 GB（sqlpxc/airhand#194）。
+/// 不能定时查：`status()` 每次都经 XPC 让系统（backgroundtaskmanagementd）重新做一遍代码签名校验，
+/// 自签名（没有 Developer ID）的 App 永远通不过、结果也缓存不下来，等于每查一次就把整个二进制读一遍
+/// （现在约 12 MB；之前每 2 秒问一次，有人 11 小时读了 236 GB，sqlpxc/airhand#194）。
+/// 改完之后可以用 `log show --predicate 'process == "backgroundtaskmanagementd"'` 确认没有
+/// `effectiveItemDispositionWithAuditToken` / `SecKeyVerifySignature` 了。
 #[cfg(target_os = "macos")]
 fn refresh_login_item(hub: StatusHub) {
-    // 问系统要几毫秒到几十毫秒（XPC），不占用异步运行时和主线程
-    std::thread::spawn(move || {
+    // 问系统要几毫秒到几十毫秒（XPC）：放在阻塞线程池里，不占用异步运行时的线程和主线程
+    tauri::async_runtime::spawn_blocking(move || {
         let item = login_item::state();
         let before = hub.borrow().login_item;
         // 还没查过（启动时由 login_item_startup 查）或者没变：不动
