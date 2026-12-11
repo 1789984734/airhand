@@ -83,8 +83,8 @@ The output is under `client/src-tauri/target/release/`:
 ### macOS notes
 
 - For just the .app use `npm run tauri build -- --bundles app`; it is built for the machine's own architecture (arm64 on Apple silicon)
-- The app is only ad-hoc signed, not notarized: a copy downloaded or AirDropped to another Mac won't open ("damaged" / "can't be verified"; right-click → Open doesn't help either), so run `xattr -dr com.apple.quarantine /Applications/Airhand.app` once first
-- macOS remembers granted permissions by code signature, and an ad-hoc signature changes with every build: after rebuilding, remove Airhand in System Settings → Privacy & Security and grant the permissions again. For long-term use, put your own Developer ID in `signingIdentity` in `client/src-tauri/tauri.macos.conf.json`
+- The app is signed with a fixed self-signed certificate (`signingIdentity` in `client/src-tauri/tauri.macos.conf.json`), not with an Apple Developer ID and not notarized: a copy downloaded or AirDropped to another Mac won't open ("damaged" / "can't be verified"; right-click → Open doesn't help either), so run `xattr -dr com.apple.quarantine /Applications/Airhand.app` once first. Bundling needs that certificate in your keychain (import the .p12); CI gets it from the `MACOS_SIGN_CERT_BASE64` secret
+- macOS remembers granted permissions by code signature: as long as every build is signed with the same certificate the permissions carry over, while an ad-hoc signature changes with every build, so after such a rebuild remove Airhand in System Settings → Privacy & Security and grant the permissions again. Keep the certificate's .p12 safe: with a new certificate everything has to be granted again
 - Bundles are signed with the Hardened Runtime, using the entitlements in `client/src-tauri/Entitlements.plist`. Without `com.apple.security.device.audio-input`, macOS denies the microphone silently, without asking
 
 ## Android (APK)

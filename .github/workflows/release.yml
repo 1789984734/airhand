@@ -22,6 +22,12 @@
 #                      ANDROID_KEYSTORE_PASSWORD  keystore 密码
 #                      ANDROID_KEY_ALIAS          密钥别名
 #                      ANDROID_KEY_PASSWORD       密钥密码（和 keystore 密码相同可以不填）
+#   Secrets（必需，macOS 发布签名）：
+#                      MACOS_SIGN_CERT_BASE64     签名证书 p12 的 base64（base64 < airhand-sign.p12 | tr -d '\n'）
+#                      MACOS_SIGN_CERT_PASSWORD   p12 的密码
+#                      证书名字（signingIdentity）写在 client/src-tauri/tauri.macos.conf.json 里。系统按 App 的"指定要求"
+#                      记权限：固定用同一张证书签名，换版本也认，更新后不用重新授权；ad-hoc 签名时每版都要重新授权。
+#                      p12 丢了就得在所有机器上重新授权，记得离线备份一份。
 #
 # 发布的文件（V = 版本号，如 0.4.0-rc.1）：
 #   Airhand_V_windows-x64-setup.exe      Windows 安装包（NSIS）
@@ -190,6 +196,29 @@ jobs:
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
 
+      # 固定用同一张证书签名（tauri.macos.conf.json 的 signingIdentity）：系统按 App 的"指定要求"记权限，
+      # 证书不变的话换版本也认，更新后不用重新授权"屏幕与系统录音""辅助功能"；ad-hoc 签名的要求是 cdhash，每版都变
+      - name: Import signing certificate
+        env:
+          MACOS_SIGN_CERT_BASE64: ${{ secrets.MACOS_SIGN_CERT_BASE64 }}
+          MACOS_SIGN_CERT_PASSWORD: ${{ secrets.MACOS_SIGN_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          kc="$RUNNER_TEMP/build.keychain"
+          kc_pw="$(uuidgen)"
+          echo "$MACOS_SIGN_CERT_BASE64" | base64 --decode > "$RUNNER_TEMP/sign.p12"
+          security create-keychain -p "$kc_pw" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kc_pw" "$kc"
+          security import "$RUNNER_TEMP/sign.p12" -P "$MACOS_SIGN_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$kc"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pw" "$kc"
+          # 自签名的证书默认不受信任：先信任它，codesign 和 security find-identity 才把它当成能用的签名身份
+          openssl pkcs12 -in "$RUNNER_TEMP/sign.p12" -passin "pass:$MACOS_SIGN_CERT_PASSWORD" -nokeys -clcerts -out "$RUNNER_TEMP/sign.crt"
+          security add-trusted-cert -r trustRoot -k "$kc" "$RUNNER_TEMP/sign.crt"
+          security list-keychains -s "$kc" $(security list-keychains | tr -d '"')
+          security find-identity -v -p codesigning
+          rm -f "$RUNNER_TEMP/sign.p12" "$RUNNER_TEMP/sign.crt"
+
       # CI=true 时 Tauri 打 dmg 跳过 Finder 排版（CI 里没有图形会话）
       - name: Build
         working-directory: client
@@ -330,7 +359,7 @@ jobs:
           | macOS 13+ (Apple silicon) | $(link "Airhand_${v}_macos-arm64.dmg") |
           | Android 7+ (phones, tablets, Android TV / Google TV) | $(link "Airhand_${v}_android.apk") |
 
-          - **macOS**: ad-hoc signed, not notarized, so macOS refuses to open it ("damaged" / "can't be verified"). After dragging Airhand into Applications, run this once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`
+          - **macOS**: signed with a fixed certificate, but not with an Apple Developer ID and not notarized, so macOS still refuses to open a downloaded copy ("damaged" / "can't be verified"). After dragging Airhand into Applications, run this once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`. Screen & System Audio Recording and Accessibility permissions are tied to that certificate, so they carry over to later updates
           - **Android TV / Google TV**: the same APK; sideload it (e.g. \`adb install\`) and it shows up in the TV's launcher. View only, operated entirely with the remote
           - Checksums: $(link SHA256SUMS.txt)
 
