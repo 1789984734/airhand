@@ -206,18 +206,21 @@ jobs:
           set -euo pipefail
           kc="$RUNNER_TEMP/build.keychain"
           kc_pw="$(uuidgen)"
+          echo "== decode p12 =="
           echo "$MACOS_SIGN_CERT_BASE64" | base64 --decode > "$RUNNER_TEMP/sign.p12"
+          echo "== create keychain =="
           security create-keychain -p "$kc_pw" "$kc"
           security set-keychain-settings -lut 21600 "$kc"
           security unlock-keychain -p "$kc_pw" "$kc"
+          echo "== import =="
           security import "$RUNNER_TEMP/sign.p12" -P "$MACOS_SIGN_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$kc"
+          echo "== partition list =="
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pw" "$kc"
-          # 自签名的证书默认不受信任：先信任它，codesign 和 security find-identity 才把它当成能用的签名身份
-          openssl pkcs12 -in "$RUNNER_TEMP/sign.p12" -passin "pass:$MACOS_SIGN_CERT_PASSWORD" -nokeys -clcerts -out "$RUNNER_TEMP/sign.crt"
-          security add-trusted-cert -r trustRoot -k "$kc" "$RUNNER_TEMP/sign.crt"
+          # 不给证书加"信任"：runner 上没有图形会话，security add-trusted-cert 会一直卡在授权弹窗上；codesign 也不需要它
+          echo "== search list =="
           security list-keychains -s "$kc" $(security list-keychains | tr -d '"')
-          security find-identity -v -p codesigning
-          rm -f "$RUNNER_TEMP/sign.p12" "$RUNNER_TEMP/sign.crt"
+          security find-identity -p codesigning || true
+          rm -f "$RUNNER_TEMP/sign.p12"
 
       # CI=true 时 Tauri 打 dmg 跳过 Finder 排版（CI 里没有图形会话）
       - name: Build
