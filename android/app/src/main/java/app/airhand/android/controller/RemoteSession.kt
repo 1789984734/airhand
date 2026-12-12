@@ -16,7 +16,6 @@ import app.airhand.android.core.HostHello
 import app.airhand.android.core.Native
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
-import app.airhand.android.core.Preset
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Problem
 import app.airhand.android.core.Quality
@@ -67,13 +66,16 @@ class RemoteSession(
     private val app: AirhandApp,
     val code: String,
     resume: String?,
-    /** 只看画面（电视）：不发送任何输入 */
-    val viewOnly: Boolean,
+    val mode: Mode,
     /** 之前记下的对方公钥（我的设备）：只认它，对不上是 hostKeyChanged。null：第一次连 */
     hostKey: String? = null,
     /** 配对码（对方要求配对、或者对方的身份变了要重新配对时用户输入的），只用于这一次连接 */
     pairing: String? = null,
 ) {
+    /** 电视原本就支持手柄，和不发送任何输入的「仅观看」不同。 */
+    enum class Mode { CONTROL, VIEW_ONLY, TV }
+    val viewOnly get() = mode == Mode.VIEW_ONLY
+
     sealed interface Phase {
         data object Connecting : Phase
         data object Live : Phase
@@ -150,7 +152,7 @@ class RemoteSession(
     val gamepadDetail = MutableStateFlow<String?>(null)
 
     /** 把这里的手柄插到对方电脑上（开关，默认开） */
-    val gamepadEnabled = MutableStateFlow(true)
+    val gamepadEnabled = MutableStateFlow(!viewOnly)
 
     /** 这里用过的手柄（界面列出来；由会话界面的 [Gamepads] 更新） */
     val localPads = MutableStateFlow<List<LocalPad>>(emptyList())
@@ -162,11 +164,10 @@ class RemoteSession(
     /** 游戏让第 pad 个手柄震动（大、小马达 0-255，在会话的线程上）：界面交给 [Gamepads.rumble] */
     @Volatile
     var onRumble: ((pad: Int, large: Int, small: Int) -> Unit)? = null
-    val quality = MutableStateFlow(
-        Preset.of(app.settings.value.preset).quality(
-            VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264,
-        ),
-    )
+    private val selection = CodecSelection(VideoDecoder.decodable)
+    val quality = MutableStateFlow(app.settings.value.quality(pickCodec(Codec.PRIORITY)))
+    /** 这次会话里失败的格式；与设置里的用户偏好分开。 */
+    val decoderFailure = MutableStateFlow<Codec?>(null)
 
     private val _clipboard = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
@@ -219,8 +220,13 @@ class RemoteSession(
     private val decoder = VideoDecoder(
         sync,
         requestKeyframe = { command { Commands.keyframe(it) } },
+        onError = ::onDecoderError,
+        rejected = selection::rejected,
         onTooLarge = { c, w, h -> onTooLarge(c, w, h) },
-        onStats = { decoderStats.value = it },
+        onStats = {
+            decoderStats.value = it
+            if (it?.decodeMs != null && it.codec == Codec.H264) decoderFailure.compareAndSet(Codec.H264, null)
+        },
     )
 
     /** 收到过本机解码器放不下的画面：按画面尺寸算出的短边上限（只对那种格式有效；对方换了屏幕 / 转了屏就作废） */
@@ -244,8 +250,8 @@ class RemoteSession(
     private var sentAudio = false
     @Volatile private var audio: AudioPlayer? = null
     private var audioToken = 0L
-    // 只看画面的会话（电视）也发手柄：在电视上用手柄玩电脑上的游戏（别的输入在 [input] 里就不要了）
-    private val sender = InputSender { events -> command { Commands.input(it, events) } }
+    // 电视也发手柄：在电视上用手柄玩电脑上的游戏（别的输入在 [input] 里就不要了；「仅观看」什么都不发）
+    private val sender = InputSender { events -> if (!viewOnly) command { Commands.input(it, events) } }
 
     fun start() {
         // 等的被控端上线了 / 与服务器重新连上了：叫醒等待中的连接线程
@@ -292,8 +298,9 @@ class RemoteSession(
                 // 开始时的画质和要不要声音在端到端握手里就告诉对方：它一开始就按这个建编码器
                 val withAudio = audioOn.value && !background
                 sentAudio = withAudio
-                // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
-                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted)
+                // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来。
+                // 「仅观看」不告诉对方（对方不知道这个模式），所以也不能让它开防窥：对方屏幕黑着，这边又什么都不操作
+                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted && !viewOnly)
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -513,8 +520,7 @@ class RemoteSession(
                 currentDisplay.value = h.current
                 if (h.hostname.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = h.hostname
                 // 用户选的格式；自动时选双方都支持的压缩率最高的格式（对方能编码、本机能硬件解码）
-                val best = pickCodec(codecs)
-                if (quality.value.codec != best) setQuality(quality.value.copy(codec = best)) else refreshSettings()
+                negotiate(codecs)
             }
             "encoder" -> encoder.value = EncoderInfo(
                 Codec.fromWire(e.optString("codec")) ?: Codec.H264,
@@ -560,6 +566,7 @@ class RemoteSession(
                 notices.value = m
             }
             "clipboard" -> {
+                if (viewOnly) return
                 val text = e.optString("text")
                 if (text.isNotEmpty() && clipboardSync.value) {
                     scope.launch {
@@ -570,6 +577,7 @@ class RemoteSession(
             }
             // 对方复制了文件：换一个 key，放进手机的剪贴板（别的应用读的时候才取），通知里可以保存到下载
             "clipboardFiles" -> {
+                if (viewOnly) return
                 val h = handle
                 val s = sid
                 val items = e.optJSONArray("items") ?: return
@@ -586,14 +594,16 @@ class RemoteSession(
             }
             "fileError" -> Log.w(TAG, "a clipboard file couldn't be transferred: ${e.optString("name")} (${e.optString("error")})")
             "privacy" -> {
+                if (mode != Mode.CONTROL) return
                 val s = PrivacyState.fromWire(e.optStringOrNull("state"))
                 // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
                 privacyWanted = s.active
                 privacyDetail.value = e.optStringOrNull("detail")
                 privacyState.value = s
             }
-            "privacyHold" -> privacyHold.value = e.optBoolean("on")
+            "privacyHold" -> if (mode == Mode.CONTROL) privacyHold.value = e.optBoolean("on")
             "gamepad" -> {
+                if (viewOnly) return
                 gamepadDetail.value = e.optStringOrNull("detail")
                 gamepadState.value = GamepadSupport.fromWire(e.optStringOrNull("state"))
             }
@@ -607,14 +617,14 @@ class RemoteSession(
         gamepadDetail.value = null
     }
 
-    /** 这里的手柄的输入（[Gamepads] 拼好的）：只看画面的会话也发；`now=false` 的和后面的合并 */
+    /** 这里的手柄的输入（[Gamepads] 拼好的）：电视也发；`now=false` 的和后面的合并 */
     fun gamepad(events: List<Any>, now: Boolean) {
         if (_phase.value == Phase.Live && gamepadEnabled.value) sender.send(events, now)
     }
 
     /** 把这里的手柄插到对方电脑上（开关）：关掉时对方拔掉它们 */
     fun setGamepadEnabled(on: Boolean) {
-        if (gamepadEnabled.value == on) return
+        if (viewOnly || gamepadEnabled.value == on) return
         if (!on && _phase.value == Phase.Live && gamepadState.value != null) {
             sender.send((0 until Gamepads.MAX_PADS).map { Input.gamepadRemoved(it) }, true)
         }
@@ -629,7 +639,7 @@ class RemoteSession(
     }
 
     /** 现在能不能把手机上的文件放进对方的剪贴板（连着） */
-    fun canOfferFiles() = handle != 0L && sid >= 0 && !closed && _phase.value == Phase.Live
+    fun canOfferFiles() = !viewOnly && handle != 0L && sid >= 0 && !closed && _phase.value == Phase.Live
 
     /**
      * 手机上分享给 Airhand 的文件（[ClipFiles.offer]）：放进对方的剪贴板。文件描述符不管成不成都归这里：
@@ -638,7 +648,7 @@ class RemoteSession(
     fun offerFiles(files: JSONArray): Boolean {
         val h = handle
         val s = sid
-        if (h == 0L || s < 0 || closed) {
+        if (viewOnly || h == 0L || s < 0 || closed) {
             ClipFiles.closeFds(files)
             return false
         }
@@ -648,7 +658,7 @@ class RemoteSession(
 
     private fun currentSettings(): Quality {
         val q = quality.value.let { it.copy(maxShort = decodableMaxShort(it)) }
-        return if (background) q.copy(fps = BACKGROUND_FPS) else q
+        return if (background) q.copy(fps = minOf(q.fps, BACKGROUND_FPS)) else q
     }
 
     /**
@@ -681,6 +691,7 @@ class RemoteSession(
         if (currentSettings() != sentSettings) sendSettings()
     }
 
+    @Synchronized
     private fun sendSettings() {
         val s = currentSettings()
         sentSettings = s
@@ -703,14 +714,17 @@ class RemoteSession(
 
     /** 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并 */
     fun input(events: List<Any>, now: Boolean = true) {
-        if (viewOnly || _phase.value != Phase.Live) return
+        if (mode != Mode.CONTROL || _phase.value != Phase.Live) return
         sender.send(events, now)
         if (events.any { (it as? JSONObject)?.optString("type") == "releaseAll" }) onReleaseAll?.invoke()
     }
 
+    @Synchronized
     fun setQuality(q: Quality) {
-        quality.value = q
-        sendSettings()
+        // 编辑其它参数时即使后台刚回退，也不能切回之前的坏格式。
+        quality.value = q.copy(codec = quality.value.codec)
+        app.updateSettings { it.withQuality(q) }
+        refreshSettings()
     }
 
     /**
@@ -731,23 +745,37 @@ class RemoteSession(
     }
 
     /** 双方都支持的编码格式（对方能编码、本机能硬件解码），压缩率从高到低；还没连上时为空 */
-    fun usableCodecs(): List<Codec> = usableCodecs(hello.value?.codecs ?: emptyList())
-
-    private fun usableCodecs(host: List<Codec>): List<Codec> = Codec.PRIORITY.filter { it in host && it in VideoDecoder.decodable }
+    fun usableCodecs(): List<Codec> = selection.available(hello.value?.codecs ?: emptyList())
 
     /** 要用的格式：用户在设置里选的（双方都支持时），否则双方都支持的压缩率最高的 */
-    private fun pickCodec(host: List<Codec>): Codec {
-        val usable = usableCodecs(host)
-        val preferred = Codec.fromWire(app.settings.value.codec)
-        return preferred?.takeIf { it in usable } ?: usable.firstOrNull() ?: Codec.H264
+    private fun pickCodec(host: List<Codec>) = selection.pick(host, Codec.fromWire(app.settings.value.codec))
+
+    @Synchronized
+    private fun negotiate(host: List<Codec>) {
+        quality.value = quality.value.copy(codec = pickCodec(host))
+        refreshSettings()
+    }
+
+    @Synchronized
+    private fun onDecoderError(codec: Codec, why: String) {
+        if (closed || background || sid < 0 || selection.rejected(codec)) return
+        // 旧流的回调不能覆盖刚选的格式。对方也可能自行降为 H.264。
+        if (codec != quality.value.codec && codec != Codec.H264) return
+        val next = selection.reject(codec, hello.value?.codecs ?: Codec.PRIORITY)
+        Log.w(TAG, "${codec.label}: $why; requesting ${next.label}")
+        quality.value = quality.value.copy(codec = next)
+        decoderFailure.value = codec
+        refreshSettings()
     }
 
     /** 选编码格式（null = 自动）：记进设置，以后的会话（包括重连）也用它 */
+    @Synchronized
     fun setCodec(c: Codec?) {
         app.updateSettings { it.copy(codec = c?.wire ?: "") }
-        val host = hello.value?.codecs ?: return
-        val next = pickCodec(host)
-        if (quality.value.codec != next) setQuality(quality.value.copy(codec = next))
+        if (c != null) selection.retry(c)
+        decoderFailure.value = null
+        negotiate(hello.value?.codecs ?: Codec.PRIORITY)
+        command { Commands.keyframe(it) }
     }
 
     fun selectDisplay(index: Int) {
@@ -764,7 +792,7 @@ class RemoteSession(
      * 先显示成正在打开 / 已关闭，对方换好了再说（Windows 换成虚拟显示器要几秒）。对方还没说它的状态时只记下来
      */
     fun setPrivacy(on: Boolean) {
-        if (viewOnly) return
+        if (mode != Mode.CONTROL) return
         val s = privacyState.value
         if (s != null && !s.usable) return
         privacyWanted = on
@@ -779,7 +807,7 @@ class RemoteSession(
      * 挂机自己不打开防窥；对方不支持（[privacyHold] 为 null）时什么也不做
      */
     fun setPrivacyHold(on: Boolean) {
-        if (viewOnly) return
+        if (mode != Mode.CONTROL) return
         val s = privacyState.value
         if (s != null && !s.usable) return
         if (privacyHold.value == null || handle == 0L || sid < 0 || closed) return
@@ -836,7 +864,7 @@ class RemoteSession(
     }
 
     fun sendClipboard(text: String) {
-        if (text.isNotEmpty()) command { Commands.clipboard(it, text) }
+        if (!viewOnly && text.isNotEmpty()) command { Commands.clipboard(it, text) }
     }
 
     /** 以键盘输入的方式把文本打到对方当前的输入框里 */
