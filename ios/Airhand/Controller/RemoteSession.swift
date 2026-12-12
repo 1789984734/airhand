@@ -220,6 +220,7 @@ final class RemoteSession {
                 sid = -1
                 // 对方还没重新说它的防窥模式（要不要开着留着，重连时告诉它）
                 main {
+                    self.stats = nil
                     self.privacyState = nil
                     self.privacyDetail = nil
                 }
