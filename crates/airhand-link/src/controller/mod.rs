@@ -217,6 +217,11 @@ pub enum Command {
         #[serde(default)]
         stream: u8,
     },
+    /// 应用会话：选择一个窗口，或停止采集并刷新列表。
+    Application {
+        sid: u32,
+        window: Option<u32>,
+    },
     /// 只看被控端的第 `index` 个显示器（这一路画面的大小只看画质设置）
     Display {
         sid: u32,
@@ -330,6 +335,7 @@ impl Command {
             | Command::Settings { sid, .. }
             | Command::Keyframe { sid, .. }
             | Command::Display { sid, .. }
+            | Command::Application { sid, .. }
             | Command::View { sid, .. }
             | Command::Audio { sid, .. }
             | Command::Mic { sid, .. }
@@ -381,6 +387,8 @@ pub struct ConnectOptions {
     /// 终端会话（见模块说明的"远程终端"）：不要画面和声音，只开终端
     #[serde(default)]
     pub terminal: bool,
+    #[serde(default)]
+    pub application: bool,
 }
 
 #[derive(Clone)]
@@ -509,7 +517,13 @@ impl ControllerService {
             opts.view,
             opts.privacy,
         );
-        intro.terminal = opts.terminal;
+        use airhand_proto::handshake::SessionMode;
+        intro.mode = match (opts.terminal, opts.application) {
+            (false, false) => SessionMode::Desktop,
+            (true, false) => SessionMode::Terminal,
+            (false, true) => SessionMode::Application,
+            (true, true) => return Err(Problem::failed("conflicting session modes")),
+        };
         let (initiator, init) = secure::initiate(InitiatorParams {
             code,
             me: &self.inner.identity,
@@ -693,6 +707,9 @@ impl ControllerService {
                 return s.tx.send(ControllerMsg::RequestKeyframe { after, stream });
             }
             Command::Display { sid, index } => (sid, ControllerMsg::SelectDisplay { index }),
+            Command::Application { sid, window } => {
+                (sid, ControllerMsg::Application { id: window })
+            }
             Command::View { sid, mut streams } => {
                 streams.truncate(airhand_proto::MAX_STREAMS as usize);
                 (sid, ControllerMsg::View { streams })
