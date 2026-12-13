@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Navigation
@@ -89,6 +90,7 @@ import app.airhand.android.core.Native
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateProblem
 import app.airhand.android.core.UpdateState
+import app.airhand.android.data.AppLanguage
 import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WheelMode
@@ -100,6 +102,8 @@ import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.QualityControls
 import app.airhand.android.ui.SectionTitle
+import app.airhand.android.ui.languageName
+import app.airhand.android.ui.rememberAppLanguage
 import app.airhand.android.ui.session.Gestures
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.Brand
@@ -129,6 +133,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
     val paired = app.pairing.flow.collectAsState().value?.paired?.size ?: 0
     val crashes by CrashLog.summary.collectAsState()
     val update by app.updater.state.collectAsState()
+    var language by rememberAppLanguage()
     var dialog by remember { mutableStateOf<String?>(null) }
     val scroll = rememberSaveable(category, saver = androidx.compose.foundation.ScrollState.Saver) {
         androidx.compose.foundation.ScrollState(0)
@@ -274,6 +279,8 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                     }
                 }
                 SettingsCategory.ABOUT -> {
+                    SectionTitle(stringResource(R.string.settings_general))
+                    Item(Icons.Outlined.Language, stringResource(R.string.settings_language), languageName(language)) { dialog = "language" }
                     SectionTitle(stringResource(R.string.settings_data))
                     Item(
                         Icons.Outlined.DeleteSweep,
@@ -311,6 +318,20 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
     }
 
     when (dialog) {
+        "language" -> ChoiceDialog(
+            title = stringResource(R.string.settings_language),
+            options = AppLanguage.entries,
+            selected = language,
+            label = { Text(languageName(it)) },
+            onDismiss = { dialog = null },
+            onSelect = {
+                dialog = null
+                if (it != language) {
+                    app.language = it
+                    language = it
+                }
+            },
+        )
         "server" -> EditTextDialog(
             title = stringResource(R.string.server_address),
             initial = s.server,
