@@ -1,5 +1,5 @@
 // 全局状态：标签（主页 / 多屏总览 / 会话）、设置页、我的设备、本机（被控端）、服务器状态等。
-// "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式以及新连接默认的
+// "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式、全屏悬浮条位置以及新连接默认的
 // 防窥模式、剪贴板同步是这台电脑自己的偏好，和对方无关：桌面版记在 config.toml 里（控制台的 WebView 不保存网页数据，
 // 见 api.consolePrefs），网页版记在浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
@@ -21,6 +21,7 @@ import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import type { RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
+import { TOOLBAR_EDGES, type ToolbarEdge } from "./toolbar";
 
 /** 一个标签里的连接：桌面（画面）或者终端（见 terminal.ts） */
 export type Session = RemoteSession | TerminalSession;
@@ -103,6 +104,7 @@ interface State {
   update: UpdateStatus | null;
   decoders: Codec[];
   immersive: boolean;
+  toolbarEdge: ToolbarEdge;
   /** 画面增强（所有会话通用，见 enhance.ts） */
   enhance: EnhanceLevel;
   /**
@@ -124,6 +126,7 @@ const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const PRIVACY_KEY = "airhand.privacy";
 const CLIPBOARD_KEY = "airhand.clipboardSync";
+const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
 
 /** 网页版：上次选的显示偏好（读不到、或者存的不是认识的取值，就是默认的） */
 function loadLocalPrefs(): ConsolePrefs {
@@ -143,6 +146,7 @@ function loadLocalPrefs(): ConsolePrefs {
     scrollStyle: SCROLL_STYLES.find((m) => m === scrollStyle) ?? "auto",
     privacyDefault: get(PRIVACY_KEY) === "1",
     clipboardSync: get(CLIPBOARD_KEY) !== "0",
+    toolbarEdge: TOOLBAR_EDGES.find((edge) => edge === get(TOOLBAR_EDGE_KEY)) ?? "top",
   };
 }
 
@@ -154,6 +158,7 @@ function prefsOf(s: State): ConsolePrefs {
     scrollStyle: s.scrollStyle,
     privacyDefault: s.privacy,
     clipboardSync: s.clipboardSync,
+    toolbarEdge: s.toolbarEdge,
   };
 }
 
@@ -175,6 +180,7 @@ function savePrefs(patch: Partial<ConsolePrefs>) {
     globalThis.localStorage?.setItem(SCROLL_STYLE_KEY, prefs.scrollStyle);
     globalThis.localStorage?.setItem(PRIVACY_KEY, prefs.privacyDefault ? "1" : "0");
     globalThis.localStorage?.setItem(CLIPBOARD_KEY, prefs.clipboardSync ? "1" : "0");
+    globalThis.localStorage?.setItem(TOOLBAR_EDGE_KEY, prefs.toolbarEdge);
   } catch {
     // 存不了（例如浏览器禁用了存储）：只在这次有效
   }
@@ -216,6 +222,7 @@ let state: State = {
   scrollStyle: initial.scrollStyle,
   privacy: initial.privacyDefault,
   clipboardSync: initial.clipboardSync,
+  toolbarEdge: initial.toolbarEdge,
 };
 
 const listeners = new Set<() => void>();
@@ -305,6 +312,11 @@ export const store = {
     set({ view: isSession || view === "grid" ? view : "home", immersive: isSession ? state.immersive : false });
   },
   setImmersive: (immersive: boolean) => set({ immersive }),
+  setToolbarEdge: (toolbarEdge: ToolbarEdge) => {
+    if (toolbarEdge === state.toolbarEdge) return;
+    set({ toolbarEdge });
+    savePrefs({ toolbarEdge });
+  },
   /** 画面增强：记下来，所有会话马上按它重画 */
   setEnhance: (enhance: EnhanceLevel) => {
     if (enhance === state.enhance) return;
@@ -345,6 +357,7 @@ export const store = {
       scrollStyle: prefs.scrollStyle,
       privacy: prefs.privacyDefault,
       clipboardSync: prefs.clipboardSync,
+      toolbarEdge: prefs.toolbarEdge,
     }),
 
   // ── 标签 ──

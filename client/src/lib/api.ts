@@ -19,6 +19,7 @@ import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
 import type { ScrollStyle } from "./scroll-style";
 import type { ThemePref } from "./theme";
+import type { ToolbarEdge } from "./toolbar";
 
 export type Codec = "h264" | "h265" | "av1";
 
@@ -623,6 +624,8 @@ export interface ConsolePrefs {
   privacyDefault: boolean;
   /** 新连接一开始同不同步剪贴板 */
   clipboardSync: boolean;
+  /** 全屏时悬浮条从哪条屏幕边缘唤出 */
+  toolbarEdge: ToolbarEdge;
 }
 
 /** 控制台与控制端服务之间的通道。会话的部分两种运行方式共用（console.ts 的 ConsoleLink） */

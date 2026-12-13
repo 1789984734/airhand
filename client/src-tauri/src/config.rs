@@ -1309,7 +1309,7 @@ fn vaapi_device_note() -> String {
     )
 }
 
-/// 控制台自己的显示偏好（这台电脑怎么显示，和对方无关）：画面增强、本地光标、滚屏方式，以及新连接一开始
+/// 控制台自己的显示偏好（这台电脑怎么显示，和对方无关）：画面增强、本地光标、滚屏方式、全屏悬浮条位置，以及新连接一开始
 /// 要不要对方开防窥模式、同不同步剪贴板。
 ///
 /// 桌面版的控制台窗口不保存任何网页数据（隐私模式、临时的数据目录，见 `crate::ephemeral`），localStorage 存不住，
@@ -1328,12 +1328,16 @@ pub struct ConsolePrefs {
     pub privacy_default: bool,
     /// 新连接一开始同不同步剪贴板（默认同步）
     pub clipboard_sync: bool,
+    /// 全屏时悬浮条从哪条屏幕边缘唤出：`"top"`（默认）、`"bottom"`、`"left"`、`"right"`
+    pub toolbar_edge: String,
 }
 
 /// 画面增强的取值（和 `client/src/lib/enhance.ts` 的 `ENHANCE_LEVELS` 相同）
 const ENHANCE_LEVELS: [&str; 4] = ["off", "low", "medium", "high"];
 /// 滚屏方式的取值（和 `client/src/lib/scroll-style.ts` 的 `SCROLL_STYLES` 相同）
 const SCROLL_STYLES: [&str; 3] = ["auto", "bar", "edge"];
+/// 全屏悬浮条停靠的边缘（和 `client/src/lib/toolbar.ts` 的 `TOOLBAR_EDGES` 相同）
+const TOOLBAR_EDGES: [&str; 4] = ["top", "bottom", "left", "right"];
 
 impl Default for ConsolePrefs {
     fn default() -> Self {
@@ -1343,6 +1347,7 @@ impl Default for ConsolePrefs {
             scroll_style: SCROLL_STYLES[0].to_string(),
             privacy_default: false,
             clipboard_sync: true,
+            toolbar_edge: TOOLBAR_EDGES[0].to_string(),
         }
     }
 }
@@ -1358,6 +1363,10 @@ impl ConsolePrefs {
         if !SCROLL_STYLES.contains(&self.scroll_style.as_str()) {
             warn!("config.toml: unknown console_scroll_style {:?}, using the default", self.scroll_style);
             self.scroll_style = d.scroll_style;
+        }
+        if !TOOLBAR_EDGES.contains(&self.toolbar_edge.as_str()) {
+            warn!("config.toml: unknown console_toolbar_edge {:?}, using the default", self.toolbar_edge);
+            self.toolbar_edge = d.toolbar_edge;
         }
         self
     }
@@ -1390,6 +1399,9 @@ fn console_prefs_of(doc: &DocumentMut) -> ConsolePrefs {
     if let Some(v) = doc.get("console_clipboard_sync").and_then(|v| v.as_bool()) {
         p.clipboard_sync = v;
     }
+    if let Some(v) = doc.get("console_toolbar_edge").and_then(|v| v.as_str()) {
+        p.toolbar_edge = v.to_string();
+    }
     p.normalized()
 }
 
@@ -1403,7 +1415,7 @@ pub fn save_console_prefs(prefs: &ConsolePrefs) -> Result<()> {
     })
 }
 
-/// 写入 `console_*`（模板里没有：加上时带一段说明，五项写在一起）
+/// 写入 `console_*`（模板里没有：加上时带一段说明，六项写在一起）
 fn put_console_prefs(doc: &mut DocumentMut, p: &ConsolePrefs) {
     put_setting(
         doc,
@@ -1416,6 +1428,7 @@ fn put_console_prefs(doc: &mut DocumentMut, p: &ConsolePrefs) {
         ("console_scroll_style", toml_edit::value(p.scroll_style.as_str())),
         ("console_privacy_default", toml_edit::value(p.privacy_default)),
         ("console_clipboard_sync", toml_edit::value(p.clipboard_sync)),
+        ("console_toolbar_edge", toml_edit::value(p.toolbar_edge.as_str())),
     ] {
         // 新加的紧跟在上一项后面（说明只在第一项上面写一次，中间也不空行）；已经有的只改值
         let fresh = doc.get(key).is_none();
@@ -1429,8 +1442,8 @@ fn put_console_prefs(doc: &mut DocumentMut, p: &ConsolePrefs) {
 /// `console_*` 前面的说明
 fn console_prefs_note() -> String {
     tr!(
-        "# 控制台自己的显示偏好（这台电脑怎么显示，和对方无关），在控制台的显示方式菜单、设置里切换时记下：\n# console_enhance 画面增强：\"off\"（默认）、\"low\"、\"medium\"、\"high\"；console_local_cursor：画面里有光标时显不显示本机的光标（默认显示）；\n# console_scroll_style 滚屏方式：\"auto\"（默认）、\"bar\"、\"edge\"；console_privacy_default、console_clipboard_sync：新连接一开始要不要对方开防窥模式（默认不开）、同不同步剪贴板（默认同步）\n",
-        "# The console's own display preferences (how this computer shows the picture; nothing to do with the other side), saved when you switch them in the console's display menu or settings:\n# console_enhance picture enhancement: \"off\" (the default), \"low\", \"medium\", \"high\"; console_local_cursor: whether to show the local cursor when the picture has one (shown by default);\n# console_scroll_style scrolling: \"auto\" (the default), \"bar\", \"edge\"; console_privacy_default, console_clipboard_sync: whether new connections start with privacy mode on (off by default) and clipboard sync on (on by default)\n"
+        "# 控制台自己的显示偏好（这台电脑怎么显示，和对方无关），在控制台的显示方式菜单、设置里切换时记下：\n# console_enhance 画面增强：\"off\"（默认）、\"low\"、\"medium\"、\"high\"；console_local_cursor：画面里有光标时显不显示本机的光标（默认显示）；\n# console_scroll_style 滚屏方式：\"auto\"（默认）、\"bar\"、\"edge\"；console_privacy_default、console_clipboard_sync：新连接一开始要不要对方开防窥模式（默认不开）、同不同步剪贴板（默认同步）；console_toolbar_edge：全屏时悬浮条从哪条屏幕边缘唤出（\"top\" 默认、\"bottom\"、\"left\"、\"right\"）\n",
+        "# The console's own display preferences (how this computer shows the picture; nothing to do with the other side), saved when you switch them in the console's display menu or settings:\n# console_enhance picture enhancement: \"off\" (the default), \"low\", \"medium\", \"high\"; console_local_cursor: whether to show the local cursor when the picture has one (shown by default);\n# console_scroll_style scrolling: \"auto\" (the default), \"bar\", \"edge\"; console_privacy_default, console_clipboard_sync: whether new connections start with privacy mode on (off by default) and clipboard sync on (on by default); console_toolbar_edge: which screen edge the fullscreen toolbar comes from (\"top\" by default, \"bottom\", \"left\", \"right\")\n"
     )
 }
 
@@ -2050,8 +2063,8 @@ mod tests {
         assert!(!parse(&again).unwrap().lock_on_end);
     }
 
-    /// 控制台的显示偏好（画面增强、本地光标、滚屏方式、新连接默认的防窥模式 / 剪贴板同步）：模板里没有，
-    /// 在控制台里切换时记下，五项写在一起、带一段说明，之后只改值；文件被删掉重新生成时接着用；
+    /// 控制台的显示偏好（画面增强、本地光标、滚屏方式、全屏悬浮条位置、新连接默认的防窥模式 / 剪贴板同步）：模板里没有，
+    /// 在控制台里切换时记下，六项写在一起、带一段说明，之后只改值；文件被删掉重新生成时接着用；
     /// 不认识的取值按默认的来
     #[test]
     fn console_prefs_are_saved() {
@@ -2068,6 +2081,7 @@ mod tests {
             scroll_style: "edge".into(),
             privacy_default: true,
             clipboard_sync: false,
+            toolbar_edge: "bottom".into(),
         };
         let mut doc: DocumentMut = tpl.parse().unwrap();
         put_console_prefs(&mut doc, &prefs);
@@ -2078,7 +2092,7 @@ mod tests {
         assert!(at(note) < at("console_enhance = \"high\""));
         assert!(
             text.contains(
-                "console_enhance = \"high\"\nconsole_local_cursor = false\nconsole_scroll_style = \"edge\"\nconsole_privacy_default = true\nconsole_clipboard_sync = false\n"
+                "console_enhance = \"high\"\nconsole_local_cursor = false\nconsole_scroll_style = \"edge\"\nconsole_privacy_default = true\nconsole_clipboard_sync = false\nconsole_toolbar_edge = \"bottom\"\n"
             ),
             "unexpected layout:\n{text}"
         );
