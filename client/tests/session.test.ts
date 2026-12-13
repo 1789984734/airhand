@@ -100,7 +100,16 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     onlineAt: -1, attemptAt: 0, retries: 0, dismissedTips: new Set(),
     emit() {}, syncAudio() {}, syncMic() {}, applySyncState() {}, onConnected() { calls.push("connected"); },
   });
-  return { session, calls, timers, store: storeState, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
+  // 也可以走真正的构造函数（类字段的默认值只有它会设）。
+  const create = (application = false) => {
+    sandbox.document = { createElement: () => Object.assign(new EventTarget(), fakeCanvas(), { appendChild() {}, focus() {} }) };
+    sandbox.ViewScroll = class { detach() {} };
+    sandbox.AudioOutput = class { enable() {} disable() {} };
+    sandbox.MicCapture = class {};
+    sandbox.api.view = () => session.view;
+    return new sandbox.RemoteSession("123456", {}, { mouse: "game" }, null, application);
+  };
+  return { session, create, calls, timers, store: storeState, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
 }
 
 test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8", () => {
@@ -470,6 +479,23 @@ test("本地放大的倍率夹在 1 和最大一档之间，不是数的当 1，
 
 const granted = { sid: 7, resume: [9], hostName: "host", hostOs: "Windows", hostKey: "ab".repeat(32), safety: "123-456" };
 
+test("系统快捷键默认仅全屏，窗口接管只属于当前连接，不能操作时也不占用本机快捷键", () => {
+  const h = sessionHarness();
+  const s = h.create();
+  assert.equal(s.shortcutMode, "fullscreen");
+  s.setShortcutMode("focus");
+  assert.equal(s.shortcutMode, "focus");
+  assert.equal(h.create().shortcutMode, "fullscreen");
+  s.state = "live";
+  assert.equal(s.canCaptureKeyboard, false); // hello 比连接结果先到
+  s.sid = 7;
+  assert.equal(s.canCaptureKeyboard, true);
+  s.hostPlatform = "ios";
+  assert.equal(s.canCaptureKeyboard, false);
+  s.hostPlatform = "windows";
+  s.state = "reconnecting";
+  assert.equal(s.canCaptureKeyboard, false);
+});
 test("开始时的画质和要不要声音在连接选项里（对方在握手里就知道），连上之后不再另外发", async () => {
   let opts: any;
   const h = sessionHarness(async (_code, _resume, o) => {

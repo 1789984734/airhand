@@ -44,6 +44,7 @@ import {
 } from "./Icons";
 import { Popover } from "./Popover";
 import { SessionOverlay } from "./SessionOverlay";
+import { ShortcutPicker, SystemShortcuts } from "./SystemShortcuts";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { ApplicationPicker, ApplicationStatus, DetachedApplication } from "./ApplicationPanel";
@@ -266,6 +267,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         </div>
 
         <div className="tb-right">
+          <SystemShortcuts s={s} screen={s.screen} fullscreen={immersive} />
           {live && !s.application && s.hostPlatform === "windows" && (
             <button className="tb-btn icon" title={t("apps.alongside")} aria-label={t("apps.alongside")}
               onClick={() => void openSession(s.code, s.settings, { application: true })}>
@@ -417,6 +419,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                         {t(c.label)}
                       </button>
                     ))}
+                <ShortcutPicker s={s} />
                 {s.hostPlatform === "mac" && (
                   <>
                     <div className="dd-sep" />
