@@ -45,6 +45,9 @@ final class RemoteSession {
     private(set) var notices: [String: Notice] = [:]
     private(set) var videoSize: CGSize?
     private(set) var audioOn: Bool
+    private(set) var hostMute: Bool?
+    private(set) var hostMuteFailed = false
+    @ObservationIgnored private var hostMuteWanted = false
     private(set) var avSyncOn: Bool
     /// 锁定鼠标：一直只发移动了多少（被控端隐藏光标时会自动这样，这是手动打开的）
     var mouseLock = false
@@ -221,6 +224,7 @@ final class RemoteSession {
                 // 对方还没重新说它的防窥模式（要不要开着留着，重连时告诉它）
                 main {
                     self.stats = nil
+                    self.hostMute = nil
                     self.privacyState = nil
                     self.privacyDetail = nil
                 }
@@ -297,6 +301,8 @@ final class RemoteSession {
             if !self.grantOs.isEmpty { self.hostOs = self.grantOs }
             self.micState = nil
             self.micOn = false
+            self.hostMute = nil
+            self.hostMuteFailed = false
             // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）；手柄也是
             self.privacyState = nil
             self.privacyDetail = nil
@@ -466,6 +472,16 @@ final class RemoteSession {
                 self.micState = state
                 if state != "ready" && state != "preparing" && self.micOn { self.setMic(false) }
             }
+        case "hostMute":
+            guard !viewOnly else { return }
+            let on = e.bool("on"), failed = e.bool("failed")
+            main {
+                let first = self.hostMute == nil
+                self.hostMute = on
+                self.hostMuteFailed = failed
+                if first && self.hostMuteWanted && !on { self.setHostMute(true) }
+                else { self.hostMuteWanted = on }
+            }
         case "privacy":
             let state = PrivacyState.fromWire(e.str("state"))
             let detail = e.str("detail")
@@ -606,6 +622,12 @@ final class RemoteSession {
     }
 
     func selectDisplay(_ index: Int) { command { Commands.display($0, index) } }
+
+    func setHostMute(_ on: Bool) {
+        guard !viewOnly, hostMute != nil else { return }
+        hostMuteWanted = on
+        command { Commands.hostMute($0, on) }
+    }
 
     func setAudio(_ on: Bool) {
         audioOn = on

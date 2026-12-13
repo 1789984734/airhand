@@ -310,6 +310,15 @@ pub enum HostMsg {
     /// 设备操作会话的唯一回复，不发 Hello 或媒体。
     #[n(21)]
     DeviceAction(#[n(0)] DeviceActionStatus),
+    /// 支持本机输出静音的被控端先发一次（两个值都是 false）。`on` 是本会话的请求，
+    /// `failed` 表示请求还在，但没能静音，正在重试。多个会话都请求时，最后一个释放才恢复。
+    #[n(22)]
+    HostMute {
+        #[n(0)]
+        on: bool,
+        #[n(1)]
+        failed: bool,
+    },
 }
 
 open_enum! {
@@ -472,6 +481,7 @@ impl HostMsg {
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::PrivacyHold { .. }
+            | HostMsg::HostMute { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
             | HostMsg::Terminal(_) => SessionLane::Control,
@@ -818,7 +828,7 @@ pub enum ControllerMsg {
         #[n(0)]
         text: String,
     },
-    /// 开启/关闭被控端声音（开始时开不开在握手里，见 [`crate::handshake::ControllerIntro`]）
+    /// 开启/关闭声音传输（开始时开不开在握手里，见 [`crate::handshake::ControllerIntro`]）
     #[n(8)]
     Audio {
         #[n(0)]
@@ -864,6 +874,12 @@ pub enum ControllerMsg {
         #[n(0)]
         id: Option<u32>,
     },
+    /// 仅静音被控端的默认输出，不改变声音传输。只在收到 [`HostMsg::HostMute`] 后发送，断开时自动释放。
+    #[n(17)]
+    HostMute {
+        #[n(0)]
+        on: bool,
+    },
 }
 
 impl ControllerMsg {
@@ -879,6 +895,7 @@ impl ControllerMsg {
             | Self::View { .. }
             | Self::Application { .. }
             | Self::Audio { .. }
+            | Self::HostMute { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Privacy { .. }

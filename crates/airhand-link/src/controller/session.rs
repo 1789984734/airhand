@@ -310,6 +310,8 @@ pub enum SessionEvent {
     /// 被控端挂着机没有（见 [`super`] 的"防窥模式"）：远程控制结束后防窥一直开着。会话开始时一次，之后有变化再来。
     /// 被控端不支持（版本旧）时不会有
     PrivacyHold { on: bool },
+    /// 本会话请求静音被控端的状态；不支持时不发
+    HostMute { on: bool, failed: bool },
     Applications {
         state: ApplicationState,
         windows: Vec<AppWindow>,
@@ -895,6 +897,9 @@ pub(super) async fn run(
                     };
                     let _ = out.event(SessionEvent::Mic { state, detail });
                 }
+                HostMsg::HostMute { on, failed } => {
+                    let _ = out.event(SessionEvent::HostMute { on, failed });
+                }
                 HostMsg::Privacy { state, detail } => {
                     // 对方版本新增的状态：不知道是什么意思，当作开不了（界面显示开关，但不能打开）
                     let state = if state.is_known() {
@@ -1406,6 +1411,14 @@ mod tests {
             })
             .unwrap(),
             json!({ "type": "terminalFailed", "term": 2, "error": "noUser", "detail": null })
+        );
+        assert_eq!(
+            serde_json::to_value(SessionEvent::HostMute {
+                on: true,
+                failed: false
+            })
+            .unwrap(),
+            json!({"type": "hostMute", "on": true, "failed": false})
         );
         let c = SessionEvent::Clipboard { text: "hi".into() };
         assert_eq!(

@@ -254,6 +254,7 @@ struct Desktop {
     /// 注入输入的线程：注入可能很慢（X11 上输入文字），会话的任务不等它
     injector: InjectorThread,
     sound: Option<AudioSubscription>,
+    host_mute: Option<audio::mute::Lease>,
     clip: ClipSync,
     clip_tick: Interval,
     /// 剪贴板里的文件（见 `airhand_link::files`）。
@@ -328,6 +329,7 @@ enum Tick {
     Clipboard,
     /// 声音采集打不开（`Some`）/ 恢复了
     Audio(Option<String>),
+    HostMute(bool),
     Permissions,
     Displays,
     /// 麦克风的播放线程的状态变了（打开了设备、打不开、设备没了……）
@@ -370,6 +372,7 @@ impl Desktop {
             pipelines: (0..MAX_STREAMS).map(|_| None).collect(),
             injector: InjectorThread::new(),
             sound: None,
+            host_mute: None,
             clip: ClipSync::new(),
             clip_tick: ticker(clipboard::POLL),
             files: senders.files,
@@ -572,6 +575,16 @@ impl Desktop {
         self.sound = Some(s);
         Ok(())
     }
+
+    fn offer_host_mute(&self) -> Result<()> {
+        if audio::mute::supported() {
+            self.out.send(&HostMsg::HostMute {
+                on: false,
+                failed: false,
+            })?;
+        }
+        Ok(())
+    }
 }
 
 impl Platform for Desktop {
@@ -670,6 +683,7 @@ impl Platform for Desktop {
         if start.audio {
             self.subscribe_audio()?;
         }
+        self.offer_host_mute()?;
         let status = mic::probe(self.session_id).await;
         self.send_mic(status)?;
         self.send_privacy()?;
@@ -753,6 +767,26 @@ impl Platform for Desktop {
                     self.subscribe_audio()?;
                 }
             }
+            Request::HostMute(on) => {
+                if !audio::mute::supported() {
+                    return Ok(());
+                }
+                if !on {
+                    self.host_mute = None;
+                    self.offer_host_mute()?;
+                } else if self.host_mute.is_none() {
+                    match audio::mute::Lease::acquire() {
+                        Ok(lease) => self.host_mute = Some(lease),
+                        Err(e) => {
+                            warn!("can't start muting the audio output: {e:#}");
+                            self.out.send(&HostMsg::HostMute {
+                                on: false,
+                                failed: true,
+                            })?;
+                        }
+                    }
+                }
+            }
             Request::Privacy(on) => {
                 // 请求都在控制端的确认之后，只是可能比 `confirmed` 先处理：打开防窥的会话一定要算数，
                 // 它结束了才会退出防窥（见 ending）
@@ -785,6 +819,7 @@ impl Platform for Desktop {
             _ = self.clip_tick.tick() => Tick::Clipboard,
             // 声音采集打不开 / 恢复了（只在控制端开着声音时）
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
+            muted = audio::mute::Lease::changed(&mut self.host_mute) => Tick::HostMute(muted),
             _ = self.permission_tick.tick() => Tick::Permissions,
             _ = self.display_tick.tick() => Tick::Displays,
             status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
@@ -835,6 +870,12 @@ impl Platform for Desktop {
                     Some(detail) => Notice::AudioFailed { detail },
                     None => Notice::AudioRecovered,
                 }))?;
+            }
+            Tick::HostMute(muted) => {
+                self.out.send(&HostMsg::HostMute {
+                    on: true,
+                    failed: !muted,
+                })?;
             }
             // 例如本机用户在会话中途打开了"辅助功能"：更新（两项都授予时撤下）控制端的提示
             Tick::Permissions => {
