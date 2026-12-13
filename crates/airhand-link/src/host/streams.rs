@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use airhand_proto::datagram;
 use airhand_proto::framing;
-use airhand_proto::handshake::{Confirm, PublicKey};
+use airhand_proto::handshake::{Confirm, PublicKey, SessionMode};
 use airhand_proto::session::{
     ControllerDatagram, ControllerMsg, DirectOffer, HostDatagram, InputEvent, MAX_CLIPBOARD_TEXT,
     QualitySettings, StreamView,
@@ -434,15 +434,22 @@ impl HostStreams {
         let (answers_tx, answers) = mpsc::channel(4);
         let (echoes_tx, echoes) = mpsc::channel(ECHO_QUEUE);
         let started = Arc::new(Notify::new());
-        let (files, files_task) = Files::start(
-            session_id,
-            paths.clone(),
-            secured.files,
-            inc.file_limit,
-            HostPeer(Mutex::new(Some(out.clone()))),
-            inbox.files,
-        );
-        let direct = inc.direct.as_ref().map(|link| {
+        // 文件消息在读任务里直接处理，不经过平台请求的过滤。设备操作不接入文件通道。
+        let action_only = matches!(admitted.mode, SessionMode::DeviceAction(_));
+        let (files, files_task) = if action_only {
+            (None, None)
+        } else {
+            let (files, task) = Files::start(
+                session_id,
+                paths.clone(),
+                secured.files,
+                inc.file_limit,
+                HostPeer(Mutex::new(Some(out.clone()))),
+                inbox.files,
+            );
+            (Some(files), Some(task))
+        };
+        let direct = inc.direct.as_ref().filter(|_| !action_only).map(|link| {
             OwnedTask(tokio::spawn(direct::host::run(direct::host::Session {
                 link: link.clone(),
                 session_id,
@@ -461,7 +468,7 @@ impl HostStreams {
             session_id,
             control,
             bulk,
-            files: Some(files.clone()),
+            files: files.clone(),
             datagrams: (inbox.datagrams, secured.datagrams.opener),
             mic: (inbox.audio, secured.audio.opener),
             express,
@@ -480,8 +487,8 @@ impl HostStreams {
                 writer: Writer(writer),
                 reader,
                 direct,
-                files: Some(files),
-                _files_task: Some(files_task),
+                files,
+                _files_task: files_task,
                 started,
                 _registration: registration,
             },

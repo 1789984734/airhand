@@ -27,7 +27,10 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DevicesOther
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.Terminal
@@ -37,6 +40,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -74,6 +78,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
+import app.airhand.android.controller.DeviceAction
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.RemoteSession.Mode
 import app.airhand.android.controller.TerminalSession
@@ -95,6 +100,15 @@ import app.airhand.android.ui.terminal.TerminalActivity
 import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.launch
 
+private val DeviceAction.label get() = when (this) {
+    DeviceAction.LOCK_SCREEN -> R.string.action_lock_screen
+    DeviceAction.RESTART -> R.string.action_restart
+    DeviceAction.SHUTDOWN -> R.string.action_shutdown
+    DeviceAction.POWER_MENU -> R.string.action_power_menu
+}
+
+private val DeviceAction.destructive get() = this == DeviceAction.RESTART || this == DeviceAction.SHUTDOWN
+
 /**
  * "远程"页：输入控制码连接，或者点一下连接过的设备。
  *
@@ -111,6 +125,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val server by app.controller.server.collectAsState()
+    val pendingActions by app.controller.pendingActions.collectAsState()
     val devices by app.devices.flow.collectAsState()
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
@@ -125,6 +140,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     // 配对重试沿用原会话的连接方式（null 是终端），不用可能已改变的首页选项。
     var askUser by remember { mutableStateOf<Triple<String, Problem, Mode?>?>(null) }
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
+    var confirming by remember { mutableStateOf<Pair<SavedDevice, DeviceAction>?>(null) }
     var closingTerminal by remember { mutableStateOf<TerminalSession?>(null) }
     val clipHasText = rememberClipHasText()
 
@@ -373,17 +389,18 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 d,
                 primary = selected,
                 terminalAvailable = canOpenTerminal,
-                connecting = busyCode == d.code || termBusyCode == d.code,
+                connecting = busyCode == d.code || termBusyCode == d.code || d.code in pendingActions,
                 waiting = waitingCode == d.code || d.code in waitingTerminals,
                 error = if (errorCode == d.code && code != d.code) error else null,
                 onClick = {
-                    if (d.code in listOf(waitingCode, busyCode, termBusyCode) || d.code in waitingTerminals) return@DeviceRow
+                    if (d.code in listOf(waitingCode, busyCode, termBusyCode) || d.code in waitingTerminals || d.code in pendingActions) return@DeviceRow
                     if (selected == null && !canOpenTerminal) {
                         scope.launch { snackbar.showSnackbar(ctx.getString(R.string.terminal_computer_only)) }
                     } else go(d.code)
                 },
                 onDesktop = { connect(d.code, it) },
                 onTerminal = { openTerminal(d.code) },
+                onAction = { confirming = d to it },
                 onCancel = { waitingTerminals[d.code]?.let { app.endTerminal(it) } ?: app.endSession() },
                 onRename = { renaming = d },
                 onCopy = {
@@ -393,6 +410,40 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 onDelete = { deleting = d },
             )
         }
+    }
+
+    // 设备操作：只连一次、只发一个请求，等对方明确的回执（不打开桌面或终端）
+    confirming?.let { (device, action) ->
+        val name = listOf(device.title(), Code.format(device.code)).filter { it.isNotBlank() }.joinToString(" · ")
+        val label = stringResource(action.label)
+        val message = when (action) {
+            DeviceAction.LOCK_SCREEN -> R.string.device_lock_confirm
+            DeviceAction.RESTART -> R.string.device_restart_confirm
+            DeviceAction.SHUTDOWN -> R.string.device_shutdown_confirm
+            DeviceAction.POWER_MENU -> R.string.device_power_menu_confirm
+        }
+        ConfirmDialog(
+            title = label,
+            text = stringResource(message, name),
+            confirm = label,
+            destructive = action.destructive,
+            onDismiss = { confirming = null },
+            onConfirm = {
+                if (confirming == null) return@ConfirmDialog
+                confirming = null
+                if (errorCode == device.code) {
+                    error = null
+                    errorCode = null
+                }
+                scope.launch {
+                    val problem = app.controller.deviceAction(device, action)
+                    val result = if (problem == null) {
+                        ctx.getString(R.string.device_action_received, name, label)
+                    } else "$name · ${Messages.problem(ctx, problem)}"
+                    snackbar.showSnackbar(result)
+                }
+            },
+        )
     }
 
     // 对方要配对码、或者对方的身份变了（用户确认是重装了之后重新配对）：输入对方托盘菜单里的配对码再连
@@ -587,6 +638,7 @@ private fun DeviceRow(
     onClick: () -> Unit,
     onDesktop: (Mode) -> Unit,
     onTerminal: () -> Unit,
+    onAction: (DeviceAction) -> Unit,
     onCancel: () -> Unit,
     onRename: () -> Unit,
     onCopy: () -> Unit,
@@ -650,6 +702,27 @@ private fun DeviceRow(
                         leadingIcon = { Icon(if (other == Mode.CONTROL) Icons.Outlined.Computer else Icons.Outlined.Visibility, null) },
                         onClick = { menu = false; onDesktop(other) },
                     )
+                    val actions = DeviceAction.forHost(OsKind.of(d.hostOs))
+                    if (actions.isNotEmpty()) HorizontalDivider()
+                    for (action in actions) {
+                        val color = if (action.destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                        DropdownMenuItem(
+                            text = { Text(stringResource(action.label), color = color) },
+                            leadingIcon = {
+                                Icon(
+                                    when (action) {
+                                        DeviceAction.LOCK_SCREEN -> Icons.Outlined.Lock
+                                        DeviceAction.RESTART -> Icons.Outlined.RestartAlt
+                                        DeviceAction.SHUTDOWN, DeviceAction.POWER_MENU -> Icons.Outlined.PowerSettingsNew
+                                    },
+                                    null,
+                                    tint = color,
+                                )
+                            },
+                            onClick = { menu = false; onAction(action) },
+                        )
+                    }
+                    if (actions.isNotEmpty()) HorizontalDivider()
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.device_rename)) },
                         leadingIcon = { Icon(Icons.Outlined.Edit, null) },

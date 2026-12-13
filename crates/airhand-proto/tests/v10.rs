@@ -1,6 +1,7 @@
 //! 当前 v10 格式的固定字节样例，覆盖握手、流头、CBOR 消息和媒体包头。
 use airhand_proto::handshake::{
-    Confirm, ControllerIntro, HandshakeInit, HostVerdict, Pattern, Refusal, SessionMode,
+    Confirm, ControllerIntro, DeviceAction, HandshakeInit, HostVerdict, Pattern, Refusal,
+    SessionMode,
 };
 use airhand_proto::media::VideoHeader;
 use airhand_proto::minicbor::{Decode, Encode};
@@ -97,6 +98,15 @@ fn signal_and_handshake_layout() {
         },
         "8801625043615785181e190fa0190438f500f480f402",
     );
+    golden(
+        SessionMode::DeviceAction(DeviceAction::LockScreen),
+        "820500",
+    );
+    golden(SessionMode::DeviceAction(DeviceAction::Restart), "820501");
+    golden(SessionMode::DeviceAction(DeviceAction::Shutdown), "820502");
+    golden(SessionMode::DeviceAction(DeviceAction::PowerMenu), "820503");
+    assert!(framing::decode_known::<SessionMode>(&[0x82, 5, 4]).is_err());
+    assert!(framing::decode_known::<SessionMode>(&[0x83, 5, 0, 1]).is_err());
     // 防窥模式：开着才写，数组多一项
     golden(
         ControllerIntro {
@@ -150,6 +160,10 @@ fn session_messages_layout() {
         "82018218631903e8",
     );
     golden(HostMsg::Bye(ByeReason::Kicked), "82098100");
+    golden(
+        HostMsg::DeviceAction(DeviceActionStatus::Accepted),
+        "82158100",
+    );
     golden(HostMsg::MediaPath { direct: true }, "821481f5");
     golden(
         HostMsg::Terminal(Some(TermEvent::Output {

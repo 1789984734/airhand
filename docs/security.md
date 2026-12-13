@@ -43,6 +43,11 @@ TLS to the relay ends at the relay, so sessions get a second, end-to-end layer (
 - On Windows, display changes are never saved to Windows' display database, and they're undone after a crash or a power cut too, so the computer won't come up with a black screen later (see [How it works](architecture.md#virtual-display-privacy-mode-keeping-the-screen-on)). On a Mac no display settings are changed: the gamma tables that blank the displays, the black windows and the event tap that watches the keyboard and mouse all belong to Airhand's process, and macOS removes them when it quits (or crashes)
 - Airhand only watches the local input to know that someone at the computer wants it (it can't see it while a password field has focus, see [Known limitations](limitations.md#macos)); that's the same on Windows and on a Mac: privacy mode only blanks the picture
 
+## Device actions
+
+- A paired Android controller can request a screen lock, restart or shutdown from [My devices](android.md#phone-remote) without opening a terminal. Turning off “Allow remote terminal” does not revoke this access. To revoke pairing, choose “Forget paired devices” on the host.
+- Each action requires separate confirmation. The controller checks the saved host key. The host accepts only a previously paired controller, verifies the fresh handshake confirmation and rechecks pairing before acting once. This session doesn't capture the screen or accept arbitrary commands, input or files.
+
 ## Remote terminal
 
 - The [remote terminal](usage.md#remote-terminal) is authenticated just like remote control: only a paired controller (or one that entered the right pairing code this time) can open one, never the control code alone; its input and output are end-to-end encrypted like the screen, so the relay can't see them

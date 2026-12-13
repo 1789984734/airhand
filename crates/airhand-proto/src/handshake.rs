@@ -231,14 +231,32 @@ pub struct ControllerIntro {
     pub mode: SessionMode,
 }
 
-/// 第 7 项原来是终端开关。保留桌面（省略）、终端（true）的编码，应用用整数：
-/// 只认识布尔值的被控端必须解码失败，不能忽略新字段后开始传整个桌面。
+/// 一次只允许一个明确的设备操作，不接受命令行或额外参数。不认识的操作必须拒绝。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[cbor(index_only)]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceAction {
+    #[n(0)]
+    LockScreen,
+    #[n(1)]
+    Restart,
+    #[n(2)]
+    Shutdown,
+    /// 在 Android 上显示系统电源菜单，不等于关机。
+    #[n(3)]
+    PowerMenu,
+}
+
+/// 第 7 项原来是终端开关。保留桌面（省略）、终端（true）的编码，应用用整数，设备操作用 [5, 操作]：
+/// 不认识新模式的被控端必须解码失败，不能退回普通的桌面控制。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SessionMode {
     #[default]
     Desktop,
     Terminal,
     Application,
+    /// 仅限已配对的双方，解开本次握手的 Confirm 后执行一次，返回结果就结束。
+    DeviceAction(DeviceAction),
 }
 
 impl SessionMode {
@@ -257,6 +275,7 @@ impl<C> Encode<C> for SessionMode {
             Self::Desktop => e.bool(false)?,
             Self::Terminal => e.bool(true)?,
             Self::Application => e.u8(2)?,
+            Self::DeviceAction(action) => e.array(2)?.u8(5)?.encode(action)?,
         };
         Ok(())
     }
@@ -270,6 +289,12 @@ impl<'b, C> Decode<'b, C> for SessionMode {
             } else {
                 Self::Desktop
             });
+        }
+        if d.datatype()? == minicbor::data::Type::Array {
+            return match (d.array()?, d.u8()?) {
+                (Some(2), 5) => Ok(Self::DeviceAction(d.decode()?)),
+                _ => Err(minicbor::decode::Error::message("unknown session mode")),
+            };
         }
         match d.u8()? {
             2 => Ok(Self::Application),
