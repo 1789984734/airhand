@@ -133,3 +133,11 @@ export AIRHAND_SERVER_FP=<服务器证书指纹>
 - **签名**：设置了 `AIRHAND_KEYSTORE`（以及 `AIRHAND_KEYSTORE_PASSWORD`、`AIRHAND_KEY_ALIAS`、`AIRHAND_KEY_PASSWORD`）就用你的密钥签名；没设置时用本机的调试密钥签名，生成的 APK 也能直接安装。要发给别人长期使用（覆盖安装升级），请始终用同一个自己的密钥
 - `./gradlew assembleDebug` 生成调试版（包名 `app.airhand.android.debug`，可以和正式版同时安装）
 - 指纹写错了构建会直接报错（规则和桌面版相同）
+
+## 本 fork 的发布
+
+本 fork 用发布流程出自己的安装包（推 `vX.Y.Z` 或 `vX.Y.Z-rc.N` tag，详见 `.github/workflows/release.yml` 开头）：
+
+- 安装包用**官方默认的中转服务器地址和证书指纹**编译，不编入自用的中转服务器；要用自用的中转服务器，装好之后在应用的设置里改服务器地址和指纹。
+- **Android** 用本 fork 自己的 keystore 签名（`ANDROID_KEYSTORE_*` Secret），每次都是同一个，所以新包直接覆盖安装升级，不会丢数据。
+- **macOS** 用本 fork 自己的证书签名（`MACOS_SIGN_CERT_BASE64` Secret），每次都是同一张，所以更新后屏幕录制、辅助功能这些权限继续有效，不用重新授权。

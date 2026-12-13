@@ -133,3 +133,11 @@ This produces `android/app/build/outputs/apk/release/Airhand-<version>-release.a
 - **Signing**: with `AIRHAND_KEYSTORE` (plus `AIRHAND_KEYSTORE_PASSWORD`, `AIRHAND_KEY_ALIAS`, `AIRHAND_KEY_PASSWORD`) set, the APK is signed with your key; otherwise with this machine's debug key, which still installs fine. For APKs you hand out and update over time, always use the same key of your own
 - `./gradlew assembleDebug` builds a debug version (package `app.airhand.android.debug`, installable next to the release)
 - A malformed fingerprint fails the build (same rule as the desktop)
+
+## Releases from this fork
+
+This fork publishes its own packages with the release workflow (push a `vX.Y.Z` or `vX.Y.Z-rc.N` tag; see the top of `.github/workflows/release.yml`):
+
+- The packages are built with the **official default relay server address and certificate fingerprint**; a personal relay is never compiled in. To use your own relay, change the server address and fingerprint in the app's settings after installing.
+- **Android** is signed with this fork's own keystore (`ANDROID_KEYSTORE_*` secrets), always the same one, so a new APK installs over the old one and nothing is lost.
+- **macOS** is signed with this fork's own certificate (`MACOS_SIGN_CERT_BASE64` secret), always the same one, so the Screen & System Audio Recording and Accessibility permissions carry over to the new version.
