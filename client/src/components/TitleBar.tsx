@@ -199,7 +199,7 @@ function SessionTab({
   const tabName = app ? s.appWindow?.title ?? t("connect.application") : name;
   const mode = t(terminal ? "terminal.label" : app ? "connect.application" : "connect.desktop");
   const label = `${app && s.appWindow ? `${tabName} · ` : ""}${name} · ${mode} · ${fmtCode(s.code)}`;
-  const closeTitle = t(api.kind === "web" ? "session.disconnect" : "tabs.closeSession");
+  const closeTitle = t(terminal ? "terminal.disconnect" : api.kind === "web" ? "session.disconnect" : "tabs.closeSession");
   return (
     <div
       data-session={s.id}
