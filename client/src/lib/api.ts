@@ -252,6 +252,7 @@ export type HostAction =
   | { cmd: "endTerminal"; number: number }
   | { cmd: "setPreventSleep"; on: boolean }
   | { cmd: "setAutostart"; on: boolean }
+  | { cmd: "refreshAutostart" }
   | { cmd: "startService" }
   | { cmd: "setPauseAwdl"; on: boolean }
   | { cmd: "repairAwdl" }

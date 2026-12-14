@@ -475,6 +475,9 @@ enum Action {
     SetAutostart {
         on: bool,
     },
+    /// macOS：打开“设置 → 本机”或从系统设置切回来时，重新读取登录项
+    #[cfg(target_os = "macos")]
+    RefreshAutostart,
     /// Windows 安装版：启动被控端服务
     StartService,
     /// macOS：远程控制时暂停隔空投送
@@ -548,6 +551,8 @@ fn do_action(app: &AppHandle, action: Action) {
             }
         }
         Action::SetAutostart { on } => set_autostart(app, on),
+        #[cfg(target_os = "macos")]
+        Action::RefreshAutostart => refresh_login_item(state.hub.clone()),
         Action::StartService => {
             #[cfg(windows)]
             std::thread::spawn(|| {
@@ -611,8 +616,7 @@ fn set_autostart(app: &AppHandle, on: bool) {
     #[cfg(target_os = "macos")]
     {
         let hub = app.state::<AppState>().hub.clone();
-        // 会经 XPC 问系统，不在主线程上等。要在系统设置里允许时，打开的是系统设置
-        std::thread::spawn(move || match login_item::set(on, true) {
+        login_item::run_async(move || match login_item::set(on, true) {
             Ok(s) => {
                 info!(state = ?s, "open at login changed");
                 record_login_item(s);
@@ -1239,11 +1243,6 @@ pub fn run() {
             }
             match event {
                 WindowEvent::Destroyed => on_console_destroyed(window.app_handle()),
-                // 设置里显示着登录时自动启动的状态：用户看之前再查一次（不能定时查，见 refresh_login_item）
-                #[cfg(target_os = "macos")]
-                WindowEvent::Focused(true) => {
-                    refresh_login_item(window.app_handle().state::<AppState>().hub.clone());
-                }
                 _ => {}
             }
         })
@@ -1394,7 +1393,7 @@ fn start_service_link(_app: &AppHandle, _hub: &StatusHub) -> Hosting {
     unreachable!("the host only runs as a service on Windows")
 }
 
-/// macOS：用户在系统设置里授予 / 收回权限时刷新托盘菜单（菜单里有未授权的提示）。
+/// macOS：屏幕录制、辅助功能权限变化时刷新托盘和主页的未授权提示。
 #[cfg(target_os = "macos")]
 fn watch_permissions(hub: StatusHub) {
     tauri::async_runtime::spawn(async move {
@@ -1416,7 +1415,7 @@ fn watch_permissions(hub: StatusHub) {
 }
 
 /// macOS：再查一次登录时自动启动的状态（用户在系统设置里改了之后）。设置里显示着这一项（见 `status::autostart`），
-/// 所以在用户要看的之前查：主窗口被激活时。
+/// 所以在用户要看的之前查：打开"设置 → 本机"或从系统设置切回来时（见 `Action::RefreshAutostart`）。
 ///
 /// 不能定时查：`status()` 每次都经 XPC 让系统（backgroundtaskmanagementd）重新做一遍代码签名校验，
 /// 自签名（没有 Developer ID）的 App 永远通不过、结果也缓存不下来，等于每查一次就把整个二进制读一遍
@@ -1425,12 +1424,14 @@ fn watch_permissions(hub: StatusHub) {
 /// `effectiveItemDispositionWithAuditToken` / `SecKeyVerifySignature` 了。
 #[cfg(target_os = "macos")]
 fn refresh_login_item(hub: StatusHub) {
-    // 问系统要几毫秒到几十毫秒（XPC）：放在阻塞线程池里，不占用异步运行时的线程和主线程
-    tauri::async_runtime::spawn_blocking(move || {
-        let item = login_item::state();
+    login_item::run_async(move || {
         let before = hub.borrow().login_item;
-        // 还没查过（启动时由 login_item_startup 查）或者没变：不动
-        if before.is_none() || item == before {
+        // 还没查过（启动时由 login_item_startup 查）：不动
+        if before.is_none() {
+            return;
+        }
+        let item = login_item::state();
+        if item == before {
             return;
         }
         info!(state = ?item, "open at login changed in System Settings");
@@ -1446,7 +1447,7 @@ fn refresh_login_item(hub: StatusHub) {
 #[cfg(target_os = "macos")]
 fn login_item_startup(hub: StatusHub) {
     use login_item::State;
-    std::thread::spawn(move || {
+    login_item::run_async(move || {
         let mut state = login_item::state();
         if config::autostart_default_pending() {
             match state {
