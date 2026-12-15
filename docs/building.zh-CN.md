@@ -135,3 +135,4 @@ export AIRHAND_SERVER_FP=<服务器证书指纹>
 - 安装包用**官方默认的中转服务器地址和证书指纹**编译，不编入自用的中转服务器；要用自用的中转服务器，装好之后在应用的设置里改服务器地址和指纹。
 - **Android** 用本 fork 自己的 keystore 签名（`ANDROID_KEYSTORE_*` Secret），每次都是同一个，所以新包直接覆盖安装升级，不会丢数据。
 - **macOS** 用本 fork 自己的证书签名（`MACOS_SIGN_CERT_BASE64` Secret），每次都是同一张，所以更新后屏幕录制、辅助功能这些权限继续有效，不用重新授权。
+- **一律用 GitHub 构建，不在本机打包**：推 tag 之后由发布流程在 GitHub 托管的 runner 上编译全部平台；本机不执行 `tauri build` / `gradlew assembleRelease`，也不把签名证书或私钥导入本机钥匙串。换本机版本时从 Releases 下载对应的安装包覆盖安装。
