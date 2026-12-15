@@ -1,7 +1,8 @@
 // 全局状态：标签（主页 / 多屏总览 / 会话）、设置页、我的设备、本机（被控端）、服务器状态等。
-// "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式、全屏悬浮条位置以及新连接默认的
-// 防窥模式、剪贴板同步是这台电脑自己的偏好，和对方无关：桌面版记在 config.toml 里（控制台的 WebView 不保存网页数据，
-// 见 api.consolePrefs），网页版记在浏览器的 localStorage 里；其余只在控制台打开期间有效。
+// "我的设备"和桌面版的软件光标开关保存在 config.toml 里（见 actions.ts 的 saveDevices、api.saveSoftwareCursor）；
+// 画面增强、本地光标、滚屏方式、全屏悬浮条位置以及新连接默认的防窥模式、剪贴板同步是这台电脑自己的偏好，和对方无关：
+// 桌面版记在 config.toml 里（控制台的 WebView 不保存网页数据，见 api.consolePrefs），网页版记在浏览器的 localStorage 里；
+// 其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
 import {
   api,
@@ -15,8 +16,7 @@ import {
   type SavedDevice,
   type ServerState,
   type UpdateStatus,
-} from "./api";
-import { fmtCode } from "./devices";
+} from "./api";import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
@@ -118,6 +118,8 @@ interface State {
    * 关掉时只看画面里的。所有会话通用，默认打开（见 session.ts 的 applyCursor）
    */
   localCursor: boolean;
+  /** 在本机用图片代替系统指针，不改变发给对方的坐标或画质设置。 */
+  softwareCursor: boolean;
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
   /** 新连接一开始要不要对方开防窥模式（只影响之后新建的会话，见 session.ts 的 privacyWanted） */
@@ -129,6 +131,7 @@ interface State {
 const MAX_RECENT = 8;
 const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
+const SOFTWARE_CURSOR_KEY = "airhand.softwareCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const PRIVACY_KEY = "airhand.privacy";
 const CLIPBOARD_KEY = "airhand.clipboardSync";
@@ -144,8 +147,18 @@ function loadRoute(): RoutePolicy {
   }
 }
 
-/** 选路偏好只在控制台打开期间记在浏览器的 localStorage 里（不在 config.toml 里） */
-function saveLocal(key: string, value: string) {
+/** 桌面版的 WebView 是临时的，和外观一样从配置文件注入；网页版才读浏览器存储。 */
+function loadSoftwareCursor(): boolean {
+  const saved = (globalThis as { __AIRHAND_SOFTWARE_CURSOR__?: boolean }).__AIRHAND_SOFTWARE_CURSOR__;
+  if (typeof saved === "boolean") return saved;
+  try {
+    return globalThis.localStorage?.getItem(SOFTWARE_CURSOR_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** 选路偏好只在控制台打开期间记在浏览器的 localStorage 里（不在 config.toml 里） */function saveLocal(key: string, value: string) {
   try {
     globalThis.localStorage?.setItem(key, value);
   } catch {
@@ -250,7 +263,7 @@ let state: State = {
   clipboardSync: initial.clipboardSync,
   toolbarEdge: initial.toolbarEdge,
   route: loadRoute(),
-};
+  softwareCursor: loadSoftwareCursor(),};
 
 const listeners = new Set<() => void>();
 
@@ -363,6 +376,13 @@ export const store = {
     if (localCursor === state.localCursor) return;
     set({ localCursor });
     savePrefs({ localCursor });
+    for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
+  },
+  setSoftwareCursor: (softwareCursor: boolean) => {
+    if (softwareCursor === state.softwareCursor) return;
+    if (api.saveSoftwareCursor) void api.saveSoftwareCursor(softwareCursor).catch(console.warn);
+    else saveLocal(SOFTWARE_CURSOR_KEY, softwareCursor ? "1" : "0");
+    set({ softwareCursor });
     for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
   },
   /** 滚屏方式：记下来，下一次移动指针时生效 */

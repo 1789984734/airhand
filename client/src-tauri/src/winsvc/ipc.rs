@@ -107,6 +107,10 @@ pub enum ToAgent {
     SetTheme {
         theme: crate::theme::Theme,
     },
+    /// 控制端的软件光标偏好，只写进 config.toml，不改变被控端的光标采集。
+    SetSoftwareCursor {
+        on: bool,
+    },
     /// 控制台自己的显示偏好（画面增强、本地光标、滚屏方式、新连接默认的防窥模式 / 剪贴板同步，见
     /// [`crate::config::ConsolePrefs`]）：写进 config.toml（托盘没有写安装目录的权限）
     SetConsolePrefs {
@@ -331,6 +335,15 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
                 Err(e) => warn!("can't save the theme: {e}"),
             }
         }
+        ToAgent::SetSoftwareCursor { on } => {
+            let r =
+                tokio::task::spawn_blocking(move || crate::config::save_software_cursor(on)).await;
+            match r {
+                Ok(Ok(())) => debug!(on, "software cursor setting saved"),
+                Ok(Err(e)) => warn!("can't save the software cursor setting: {e:#}"),
+                Err(e) => warn!("can't save the software cursor setting: {e}"),
+            }
+        }
         ToAgent::SetConsolePrefs { prefs } => {
             let r =
                 tokio::task::spawn_blocking(move || crate::config::save_console_prefs(&prefs)).await;
@@ -470,16 +483,21 @@ async fn run(
 ) {
     let name = pipe_name(my_session());
     let mut seen_running = false;
-    // 断开期间选的界面语言、外观、更新的设置、控制台的显示偏好：连上之后先发，不然就没记进配置文件
-    let mut lang = None;
+    // 断开期间选的界面语言、外观、软件光标、更新的设置、控制台的显示偏好：连上之后先发，不然就没记进配置文件    let mut lang = None;
     let mut theme = None;
+    let mut software_cursor = None;
     let mut update = None;
     let mut prefs = None;
     loop {
         match open(&name) {
             Ok(pipe) => {
-                let first = [lang.take(), theme.take(), update.take(), prefs.take()];
-                if let Err(e) =
+                let first = [
+                    lang.take(),
+                    theme.take(),
+                    software_cursor.take(),
+                    update.take(),
+                    prefs.take(),
+                ];                if let Err(e) =
                     talk(pipe, &hub, &mut rx, &mut reads, &mut seen_running, first).await
                 {
                     debug!("lost the connection to the host: {e:#}");
@@ -497,11 +515,11 @@ async fn run(
             }
             Err(_) => {}
         }
-        // 断开期间的命令作废，选的界面语言、外观、更新的设置、控制台的显示偏好除外（只留最后一次）
-        while let Ok(msg) = rx.try_recv() {
+        // 断开期间的命令作废，选的界面语言、外观、软件光标、更新的设置、控制台的显示偏好除外（只留最后一次）        while let Ok(msg) = rx.try_recv() {
             match msg {
                 ToAgent::SetLanguage { .. } => lang = Some(msg),
                 ToAgent::SetTheme { .. } => theme = Some(msg),
+                ToAgent::SetSoftwareCursor { .. } => software_cursor = Some(msg),
                 ToAgent::SetUpdate { .. } => update = Some(msg),
                 ToAgent::SetConsolePrefs { .. } => prefs = Some(msg),
                 _ => {}
@@ -592,7 +610,7 @@ async fn talk(
     rx: &mut mpsc::UnboundedReceiver<ToAgent>,
     reads: &mut mpsc::Receiver<TerminalRead>,
     seen_running: &mut bool,
-    first: [Option<ToAgent>; 4],
+    first: [Option<ToAgent>; 5],
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut lines = BufReader::new(r).lines();
@@ -742,8 +760,7 @@ mod tests {
             &mut rx,
             &mut requests,
             &mut seen,
-            [None, None, None, None],
-        );
+            Default::default(),        );
         let check = async {
             let (reply, answer) = oneshot::channel();
             reads
