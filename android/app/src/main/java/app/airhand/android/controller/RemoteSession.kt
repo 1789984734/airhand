@@ -19,6 +19,7 @@ import app.airhand.android.core.OsKind
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Problem
 import app.airhand.android.core.Quality
+import app.airhand.android.core.RouteStats
 import app.airhand.android.core.ServerState
 import app.airhand.android.core.Stats
 import app.airhand.android.core.SystemAction
@@ -306,7 +307,8 @@ class RemoteSession(
                 sentAudio = withAudio
                 // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来。
                 // 「仅观看」不告诉对方（对方不知道这个模式），所以也不能让它开防窥：对方屏幕黑着，这边又什么都不操作
-                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted && !viewOnly)
+                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted && !viewOnly,
+                    route = app.settings.value.route)
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -553,6 +555,7 @@ class RemoteSession(
                 width = e.optInt("width"),
                 height = e.optInt("height"),
                 direct = e.optBoolean("direct"),
+                route = e.optJSONObject("route")?.let { RouteStats.parse(it) },
                 jitterMs = if (e.isNull("jitterMs")) null else e.optDouble("jitterMs").toFloat(),
                 stallPct = e.optDouble("stallPct").toFloat(),
             )

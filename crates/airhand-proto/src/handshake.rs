@@ -229,6 +229,24 @@ pub struct ControllerIntro {
     /// 会话种类在握手时确定。应用会话在选定窗口之前不发画面，也不能切到桌面。
     #[cbor(n(7), skip_if = "SessionMode::is_desktop")]
     pub mode: SessionMode,
+    /// 只在建立会话时商定。省略仍按时延自动选路。
+    #[n(8)]
+    pub route: Option<RoutePolicy>,
+}
+
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
+#[cbor(index_only)]
+#[serde(rename_all = "camelCase")]
+pub enum RoutePolicy {
+    #[default]
+    #[n(0)]
+    Auto,
+    #[n(1)]
+    PreferDirect,
+    #[n(2)]
+    RelayOnly,
 }
 
 /// 一次只允许一个明确的设备操作，不接受命令行或额外参数。不认识的操作必须拒绝。

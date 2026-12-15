@@ -34,6 +34,7 @@ import {
   type Problem,
   type QualitySettings,
   type ResumeToken,
+  type RouteStats,
   type SavedDevice,
   type SessionEvent,
   type MicState,
@@ -85,6 +86,7 @@ export interface Stats {
   decodeMs: number;
   /** 当前媒体选路；本次连接还没收到统计时不显示 */
   direct: boolean | null;
+  route?: RouteStats;
 }
 
 function initialStats(): Stats {
@@ -509,6 +511,7 @@ export class RemoteSession implements GamepadTarget {
           hostKey: this.hostKey,
           pairing: this.pairing,
           settings: sent,
+          route: store.get().route,
           audio,
           view,
           privacy: this.privacyWanted,
@@ -748,6 +751,7 @@ export class RemoteSession implements GamepadTarget {
           height: ev.height,
           decodeMs: this.decodeMs,
           direct: ev.direct,
+          route: ev.route,
         };
         this.syncStats = this.videoSync;
         break;

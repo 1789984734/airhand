@@ -126,6 +126,11 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(t["terminal"] as? Bool, true)
         let d = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: false)
         XCTAssertNil(d["terminal"])
+        XCTAssertNil(d["route"])
+        for policy in [RoutePolicy.preferDirect, .relayOnly] {
+            let c = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: false, route: policy)
+            XCTAssertEqual(c.str("route"), policy.rawValue)
+        }
     }
 
     /// 会话事件 `gamepad` 的状态（Rust 的 `GamepadSupport`）；不认识的当作不支持。手柄的状态换算、合并和控制台一样

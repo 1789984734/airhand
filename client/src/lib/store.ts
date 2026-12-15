@@ -11,6 +11,7 @@ import {
   type HostState,
   type Problem,
   type QualitySettings,
+  type RoutePolicy,
   type SavedDevice,
   type ServerState,
   type UpdateStatus,
@@ -108,6 +109,8 @@ interface State {
   decoders: Codec[];
   immersive: boolean;
   toolbarEdge: ToolbarEdge;
+  /** 发起会话和重连时读取；修改设置不会打断当前连接。 */
+  route: RoutePolicy;
   /** 画面增强（所有会话通用，见 enhance.ts） */
   enhance: EnhanceLevel;
   /**
@@ -130,6 +133,25 @@ const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const PRIVACY_KEY = "airhand.privacy";
 const CLIPBOARD_KEY = "airhand.clipboardSync";
 const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
+const ROUTE_KEY = "airhand.route";
+
+function loadRoute(): RoutePolicy {
+  try {
+    const v = globalThis.localStorage?.getItem(ROUTE_KEY);
+    return v === "preferDirect" || v === "relayOnly" ? v : "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+/** 选路偏好只在控制台打开期间记在浏览器的 localStorage 里（不在 config.toml 里） */
+function saveLocal(key: string, value: string) {
+  try {
+    globalThis.localStorage?.setItem(key, value);
+  } catch {
+    // 存不了（例如浏览器禁用了存储）：只在这次有效
+  }
+}
 
 /** 网页版：上次选的显示偏好（读不到、或者存的不是认识的取值，就是默认的） */
 function loadLocalPrefs(): ConsolePrefs {
@@ -227,6 +249,7 @@ let state: State = {
   privacy: initial.privacyDefault,
   clipboardSync: initial.clipboardSync,
   toolbarEdge: initial.toolbarEdge,
+  route: loadRoute(),
 };
 
 const listeners = new Set<() => void>();
@@ -319,6 +342,10 @@ export const store = {
     set({ view: isSession || view === "grid" ? view : "home", immersive: isSession ? state.immersive : false });
   },
   setImmersive: (immersive: boolean) => set({ immersive }),
+  setRoute: (route: RoutePolicy) => {
+    saveLocal(ROUTE_KEY, route);
+    set({ route });
+  },
   setToolbarEdge: (toolbarEdge: ToolbarEdge) => {
     if (toolbarEdge === state.toolbarEdge) return;
     set({ toolbarEdge });

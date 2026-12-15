@@ -4,6 +4,7 @@ import app.airhand.android.core.Codec
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
 import app.airhand.android.core.Quality
+import app.airhand.android.core.RoutePolicy
 import app.airhand.android.data.SavedDevice
 import org.json.JSONArray
 import org.json.JSONObject
@@ -160,8 +161,12 @@ object Commands {
         audio: Boolean = false,
         privacy: Boolean = false,
         terminal: Boolean = false,
+        route: RoutePolicy = RoutePolicy.AUTO,
     ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy).put("cmd", "connect").put("code", code)
-        .apply { if (terminal) put("terminal", true) }
+        .apply {
+            if (route != RoutePolicy.AUTO) put("route", route.wire)
+            if (terminal) put("terminal", true)
+        }
 
     /** 连接选项（`ConnectOptions`） */
     fun options(resume: String?, settings: Quality, hostKey: String?, pairing: String?, audio: Boolean, privacy: Boolean): JSONObject =

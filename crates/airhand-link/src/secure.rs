@@ -994,6 +994,7 @@ pub fn controller_intro(
         view,
         privacy,
         mode: SessionMode::Desktop,
+        route: None,
     }
 }
 
