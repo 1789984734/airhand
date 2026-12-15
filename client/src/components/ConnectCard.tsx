@@ -8,7 +8,7 @@ import { deviceTitle } from "../lib/devices";
 import { useT, type MsgKey } from "../lib/i18n";
 import { problemText } from "../lib/messages";
 import { CODEC_LABEL, PRESETS, presetDesc, presetName, presetSettings } from "../lib/presets";
-import { store, useStore } from "../lib/store";
+import { selectedRelay, store, useStore } from "../lib/store";
 import { IconAppWindow, IconArrowRight, IconClipboard, IconClose, IconInfo, IconMonitor, IconTerminal, IconWarn } from "./Icons";
 
 export function ConnectCard() {
@@ -17,10 +17,13 @@ export function ConnectCard() {
   const terminal = mode === "terminal";
   const application = mode === "application";
   const homeFocus = useStore((s) => s.homeFocus);
-  const online = useStore((s) => s.server.state === "connected");
-  const serverProblem = useStore((s) => s.serverProblem);
+  const servers = useStore((s) => s.servers);
+  const saving = useStore((s) => s.savingServers);
+  const relay = useStore(selectedRelay);
+  const online = !!relay.server && relay.status.state === "connected";
+  const serverProblem = relay.problem;
   const codec = bestCodec(useStore((s) => s.decoders));
-  const known = useStore((s) => s.devices.find((d) => d.code === code));
+  const known = useStore((s) => s.devices.find((d) => d.server === relay.server && d.code === code));
   const codeInput = useRef<HTMLInputElement>(null);
   const pairingInput = useRef<HTMLInputElement>(null);
   const [feedback, setFeedback] = useState<MsgKey | null>(null);
@@ -72,7 +75,7 @@ export function ConnectCard() {
   };
 
   const connect = () => {
-    if (busy || !online) return;
+    if (busy || saving || !online) return;
     if (feedback === "connect.pasteInvalid") {
       codeInput.current?.select();
       return;
@@ -100,6 +103,27 @@ export function ConnectCard() {
         e.preventDefault();
         connect();
       }}>
+        {servers.length > 1 && (
+          <div className="field">
+            <div className="field-label">
+              <label htmlFor="connect-relay">{t("server.title")}</label>
+              <button type="button" className="text-btn" onClick={() => store.openSettings("server")}>{t("server.manage")}</button>
+            </div>
+            <select className="relay-select" id="connect-relay" name="relay" disabled={busy || saving}
+              value={relay.server} onChange={(e) => {
+                store.selectServer(e.currentTarget.value);
+                setFeedback(null);
+                setPairingError(false);
+                setEditingPairing(false);
+              }}>
+              {servers.map((r, i) => (
+                <option key={r.server} value={r.server}>
+                  {[i === 0 ? t("server.primary") : r.name, r.server].filter(Boolean).join(" · ")}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         <fieldset className="choices modes" disabled={busy}>
           <legend className="visually-hidden">{t("connect.mode")}</legend>
           {(["desktop", "application", "terminal"] as const).map((value) => (
@@ -203,7 +227,7 @@ export function ConnectCard() {
         )}
 
         <div className="card-actions">
-          <button type="submit" className="primary-btn large" disabled={busy || !online}>
+          <button type="submit" className="primary-btn large" disabled={busy || saving || !online}>
             {busy && <span className="spinner" />}
             <span>{t(busy ? "connect.busy" : terminal ? "connect.openTerminal" : application ? "apps.choose" : "connect.go")}</span>
             {!busy && <IconArrowRight size={18} />}
