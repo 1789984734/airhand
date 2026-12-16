@@ -516,7 +516,8 @@ async fn run(
 ) {
     let name = pipe_name(my_session());
     let mut seen_running = false;
-    // 断开期间选的界面语言、外观、软件光标、更新的设置、控制台的显示偏好：连上之后先发，不然就没记进配置文件    let mut lang = None;
+    // 断开期间选的界面语言、外观、软件光标、更新的设置、控制台的显示偏好：连上之后先发，不然就没记进配置文件
+    let mut lang = None;
     let mut theme = None;
     let mut software_cursor = None;
     let mut update = None;
@@ -530,7 +531,8 @@ async fn run(
                     software_cursor.take(),
                     update.take(),
                     prefs.take(),
-                ];                if let Err(e) =
+                ];
+                if let Err(e) =
                     talk(pipe, &hub, &mut rx, &mut reads, &mut seen_running, first).await
                 {
                     debug!("lost the connection to the host: {e:#}");
@@ -548,7 +550,8 @@ async fn run(
             }
             Err(_) => {}
         }
-        // 断开期间的命令作废，选的界面语言、外观、软件光标、更新的设置、控制台的显示偏好除外（只留最后一次）        while let Ok(msg) = rx.try_recv() {
+        // 断开期间的命令作废，选的界面语言、外观、软件光标、更新的设置、控制台的显示偏好除外（只留最后一次）
+        while let Ok(msg) = rx.try_recv() {
             match msg {
                 ToAgent::SetLanguage { .. } => lang = Some(msg),
                 ToAgent::SetTheme { .. } => theme = Some(msg),
@@ -842,7 +845,8 @@ mod tests {
             &mut rx,
             &mut requests,
             &mut seen,
-            Default::default(),        );
+            Default::default(),
+        );
         let check = async {
             let (reply, answer) = oneshot::channel();
             reads
