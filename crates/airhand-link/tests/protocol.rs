@@ -11,8 +11,8 @@
 use airhand_link::controller::{Command, ConnectOptions, TerminalResume};
 use airhand_proto::media::{self, AudioHeader, CursorSlot, CursorState, VideoHeader};
 use airhand_proto::session::{
-    Codec, CursorShape, CursorVisibility, InputEvent, MouseButton, QualitySettings, StreamView,
-    SystemAction, TouchPhase,
+    Annotation, Codec, CursorShape, CursorVisibility, InputEvent, MouseButton, QualitySettings,
+    StreamView, SystemAction, TouchPhase,
 };
 use airhand_proto::terminal::TermSize;
 use serde_json::{Value, json};
@@ -144,6 +144,21 @@ fn commands() -> Vec<(Value, Command)> {
             Command::HostMute { sid: 3, on: true },
         ),
         (
+            json!({ "cmd": "annotate", "sid": 3, "generation": 7, "action": {
+                "type": "stroke", "display": 1, "color": 16711680, "width": 4, "points": [[0, 0], [65535, 32768]]
+            }}),
+            Command::Annotate {
+                sid: 3,
+                generation: 7,
+                action: Annotation::Stroke {
+                    display: 1,
+                    color: 0xff0000,
+                    width: 4,
+                    points: vec![(0, 0), (65535, 32768)],
+                },
+            },
+        ),
+        (
             json!({ "cmd": "viewOnly", "sid": 3, "on": true }),
             Command::ViewOnly { sid: 3, on: true },
         ),
@@ -166,10 +181,28 @@ fn commands() -> Vec<(Value, Command)> {
             json!({ "cmd": "privacy", "sid": 3, "on": true }),
             Command::Privacy { sid: 3, on: true },
         ),
-        // 挂机：远程控制结束后防窥一直开着、不锁屏（对方要支持）
         (
-            json!({ "cmd": "privacyHold", "sid": 3, "on": true }),
-            Command::PrivacyHold { sid: 3, on: true },
+            json!({ "cmd": "extend", "sid": 3, "on": true }),
+            Command::Extend { sid: 3, on: true },
+        ),
+        (
+            json!({ "cmd": "orientExtension", "sid": 3, "landscape": false }),
+            Command::OrientExtension {
+                sid: 3,
+                landscape: false,
+            },
+        ),
+        (
+            json!({ "cmd": "virtualDisplay", "sid": 3, "settings": { "width": 1600, "height": 2560, "scale": 150, "follow": true } }),
+            Command::VirtualDisplay {
+                sid: 3,
+                settings: airhand_proto::session::VirtualDisplaySettings {
+                    width: 1600,
+                    height: 2560,
+                    scale: 150,
+                    follow: true,
+                },
+            },
         ),
         (
             json!({ "cmd": "clipboard", "sid": 3, "text": "hi" }),
@@ -273,6 +306,7 @@ fn connect_options() -> (Value, ConnectOptions) {
             terminal: false,
             application: false,
             view_only: false,
+            extension: None,
         },
     )
 }
@@ -510,6 +544,13 @@ fn json_shapes_roundtrip() {
             .unwrap()
             .view_only
     );
+    let ext = serde_json::from_value::<ConnectOptions>(
+        json!({"extension": {"width": 1080, "height": 2400}}),
+    )
+    .unwrap();
+    let size = ext.extension.unwrap();
+    assert_eq!((size.width, size.height), (1080, 2400));
+    assert!(!ext.view_only && !ext.terminal && !ext.application);
     // 都可以不带（第一次连、默认画质、不要声音）
     assert_eq!(
         serde_json::from_value::<ConnectOptions>(json!({})).unwrap(),

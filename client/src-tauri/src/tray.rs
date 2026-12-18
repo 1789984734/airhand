@@ -210,11 +210,7 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     }
     menu.append(&item(app, "open", tr!("打开 Airhand", "Open Airhand"))?)?;
     if host_known(st) && st.host.server == ServerState::Connected && st.host.code.is_some() {
-        menu.append(&item(
-            app,
-            "copy_code",
-            tr!("复制控制码", "Copy control code"),
-        )?)?;
+        menu.append(&item(app, "copy_code", tr!("复制控制码", "Copy control code"))?)?;
     }
     if controllers > 0 {
         menu.append(&item(
@@ -367,7 +363,10 @@ fn update_item(app: &AppHandle, menu: &Menu<Wry>, u: &UpdateStatus) -> tauri::Re
         }
         UpdateState::Installing { release } => {
             let v = &release.version;
-            menu.append(&label(app, tr!("正在安装 v{v}…", "Installing v{v}…"))?)?;
+            menu.append(&label(
+                app,
+                tr!("正在安装 v{v}…", "Installing v{v}…"),
+            )?)?;
         }
         UpdateState::Failed {
             problem,

@@ -20,6 +20,8 @@
 mod linux;
 #[cfg(windows)]
 mod mf;
+#[cfg(windows)]
+pub(super) use mf::probe_adapter;
 mod software;
 #[cfg(target_os = "macos")]
 mod vt;
@@ -74,11 +76,7 @@ fn resize_striped(
         let rows = (band.len() / (w as usize * 4)) as u32;
         let mut img = fir::images::Image::from_slice_u8(w, rows, band, fir::PixelType::U8x4)
             .map_err(|e| anyhow!("invalid target image: {e}"))?;
-        // 裁剪框要严格落在源图里：最后一条的 y0*scale + rows*scale 在浮点下可能比 src_h
-        // 大一点点（例如 1080 * (1372/1080) = 1372.0000000000002），fast_image_resize 会直接报
-        // "Size of the crop box is out of the image boundaries" 拒绝这一帧 —— 表现为每一帧都
-        // 编码失败、编码器反复重建、控制端一直 0 fps（虚拟机里的 2037×1372 就是这样）。
-        // 只在真的越界时收紧这一条的高度，其余各条与整幅缩放保持一致（见测试 striped_resize_matches_whole）
+        // 只在浮点误差让裁剪框真的越界时收紧这一条，其余各条仍与整幅缩放一致。
         let top = y0 as f64 * scale;
         let bottom = (top + rows as f64 * scale).min(src_h as f64);
         let opts = fir::ResizeOptions::new()
@@ -552,16 +550,13 @@ mod tests {
         }
     }
 
-    /// 源尺寸是奇数、高度也不是目标高度的整数倍时（虚拟机里的 2037×1372 就是这样），
-    /// 每条裁剪框的底部坐标在浮点下会超出源图一点点。这种情况必须能编出来，不能报
-    /// "Size of the crop box is out of the image boundaries"
+    /// 奇数源尺寸和不能整除的目标高度不能把裁剪框底部推出源图。
     #[test]
     fn striped_resize_odd_source_stays_inside() {
         for (sw, sh) in [(2037u32, 1372u32), (1367, 769), (1921, 1081), (3, 7)] {
             let src = synthetic(sw, sh);
             let img = fir::images::ImageRef::new(sw, sh, src.pixels().unwrap(), fir::PixelType::U8x4)
                 .unwrap();
-            // 目标高度不能整除源高度，才会出现取整误差
             for (w, h) in [(1500u32, 1010u32), (1602, 1080), (sw / 2 + 1, sh / 3 + 1)] {
                 if w == 0 || h == 0 {
                     continue;

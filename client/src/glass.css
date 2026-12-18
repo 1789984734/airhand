@@ -409,5 +409,6 @@
   .titlebar :is(.tab, .title-btn, .pill-btn, .tab-add, .tab-close), .dd-item, .dialog-actions button { min-height: 44px; }
   .titlebar { --titlebar-h: 54px; }
   .glass-select select { min-height: 48px; font-size: 16px; }
-  .glass-select option { min-height: 44px; }
+  .glass-select option, .refresh-gpu { min-height: 44px; }
+  .refresh-gpu { min-width: 44px; }
 }

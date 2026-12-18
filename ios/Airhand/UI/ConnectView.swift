@@ -1,6 +1,28 @@
 import SwiftUI
 import UIKit
 
+extension ExtensionResolution {
+    /// nativeBounds 始终按竖屏报告，按当前屏幕方向排列宽高。
+    @MainActor static func localScreen(_ display: UIScreen? = nil) -> Self {
+        let screen = display ?? UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.screen }.first ?? UIScreen.main
+        let px = screen.nativeBounds.size
+        return Self(width: Int(px.width), height: Int(px.height)).oriented(screen.bounds.width > screen.bounds.height)
+    }
+}
+
+struct ExtensionOrientationPicker: View {
+    @Binding var selection: ExtensionOrientation
+
+    var body: some View {
+        Picker(L.t("extension_orientation"), selection: $selection) {
+            ForEach(ExtensionOrientation.allCases, id: \.self) { mode in
+                Text(L.t("extension_\(mode.rawValue)")).tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
+    }
+}
+
 /// 首页（远程）：输入 6 位控制码，或者从“我的设备”里点一下就连
 struct ConnectView: View {
     @Bindable var app: AppModel
@@ -10,6 +32,13 @@ struct ConnectView: View {
     @State private var newName = ""
     @State private var deleting: SavedDevice?
     @State private var closingTerminal: TerminalSession?
+    @State private var matchScreen = true
+    @State private var localOrientation = ExtensionOrientation.follow
+    @State private var measuredScreen: ExtensionResolution?
+    @State private var followCustom = false
+    @State private var width = ""
+    @State private var height = ""
+    @State private var sizeError = false
 
     var body: some View {
         NavigationStack {
@@ -37,6 +66,7 @@ struct ConnectView: View {
             .background(background)
             .toolbar(.hidden, for: .navigationBar)
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in measuredScreen = screenResolution }
         .alert(L.t("rename"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField(L.t("device_name_placeholder"), text: $newName)
             Button(L.t("save")) {
@@ -107,7 +137,8 @@ struct ConnectView: View {
                 DeviceIcon(os: s.os, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(s.hostName).font(.headline).foregroundStyle(.white)
-                    Text(L.t(s.viewOnly ? "view_only" : "session_live_card")).font(.caption).foregroundStyle(.white.opacity(0.8))
+                    Text(L.t(s.viewOnly ? "view_only" : s.extensionSize != nil ? "extension_mode" : "session_live_card"))
+                        .font(.caption).foregroundStyle(.white.opacity(0.8))
                 }
                 Spacer()
                 Image(systemName: "arrow.up.left.and.arrow.down.right").foregroundStyle(.white)
@@ -154,12 +185,104 @@ struct ConnectView: View {
     private var connecting: Bool { app.connectingCode != nil && app.connectingCode == Code.parse(digits) }
     private var connectingTerminal: Bool { app.connectingTerminalCode != nil && app.connectingTerminalCode == Code.parse(digits) }
 
+    private var screenResolution: ExtensionResolution { .localScreen() }
+
+    private func chosenSize(_ screen: ExtensionResolution) -> ExtensionResolution {
+        if matchScreen { return screen.selecting(localOrientation, screen: screen) }
+        let size = ExtensionResolution(width: Int(width) ?? 0, height: Int(height) ?? 0, follow: followCustom)
+        return followCustom ? size.oriented(screen.landscape) : size
+    }
+
+    private func setCustom(_ size: ExtensionResolution) {
+        width = String(size.width)
+        height = String(size.height)
+        followCustom = size.follow
+        sizeError = false
+    }
+
+    private func presetTitle(_ size: ExtensionResolution, screen: ExtensionResolution) -> String {
+        var text = "\(size.width) × \(size.height)"
+        if size.width != size.height { text += " · " + L.t(size.landscape ? "extension_landscape" : "extension_portrait") }
+        if size == screen.oriented(size.landscape) { text += " · " + L.t("extension_native") }
+        return text
+    }
+
+    private var resolutionFields: some View {
+        let screen = measuredScreen ?? screenResolution
+        let size = chosenSize(screen)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(L.t("extension_resolution")).font(.subheadline.weight(.medium))
+            Picker(L.t("extension_resolution"), selection: $matchScreen) {
+                Text(L.t("extension_local")).tag(true)
+                Text(L.t("extension_custom")).tag(false)
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: matchScreen) {
+                if !matchScreen && width.isEmpty && height.isEmpty {
+                    let local = screen.selecting(localOrientation, screen: screen)
+                    setCustom(local.valid ? ExtensionResolution(width: local.width, height: local.height) : screen.presets.first ?? screen)
+                }
+                sizeError = false
+            }
+            if matchScreen {
+                Text(verbatim: "\(size.width) × \(size.height) px").monospacedDigit().font(.footnote)
+            } else {
+                if !screen.presets.isEmpty {
+                    Menu(L.t("extension_presets")) {
+                        ForEach(screen.presets, id: \.self) { preset in
+                            Button(presetTitle(preset, screen: screen)) { setCustom(preset) }
+                        }
+                    }
+                }
+                HStack(spacing: 12) {
+                    dimension("extension_width", value: $width, shown: size.width, size: size)
+                    dimension("extension_height", value: $height, shown: size.height, size: size)
+                }
+            }
+            if size.valid && size.width != size.height {
+                ExtensionOrientationPicker(selection: Binding(get: { size.orientation }, set: { mode in
+                    if matchScreen { localOrientation = mode }
+                    else { setCustom(size.selecting(mode, screen: screen)) }
+                }))
+            }
+            Text(L.t(sizeError ? "extension_invalid" : "extension_off"))
+                .font(.footnote).foregroundStyle(sizeError ? Theme.bad : Theme.sub)
+        }
+    }
+
+    private func dimension(_ label: String, value: Binding<String>, shown: Int, size: ExtensionResolution) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(L.t(label)).font(.caption)
+            TextField(L.t(label), text: Binding(get: { followCustom ? String(shown) : value.wrappedValue }, set: { text in
+                if followCustom { setCustom(ExtensionResolution(width: size.width, height: size.height)) }
+                value.wrappedValue = text
+                sizeError = false
+            })).keyboardType(.numberPad).textFieldStyle(.roundedBorder)
+        }
+    }
+
     private var codeCard: some View {
         Card(padding: 20) {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L.t("connect_title")).font(.title3.weight(.bold)).foregroundStyle(Theme.text)
                     Text(L.t("connect_hint")).font(.subheadline).foregroundStyle(Theme.sub)
+                }
+                VStack(spacing: 6) {
+                    HStack(spacing: 6) {
+                        modeButton("control")
+                        modeButton("view_only", viewOnly: true)
+                    }
+                    HStack(spacing: 6) {
+                        modeButton("extension_mode", extend: true)
+                        modeButton("terminal", terminal: true)
+                    }
+                }
+                if app.settings.preferExtension {
+                    resolutionFields
+                } else if app.settings.preferViewOnly || app.settings.preferTerminal {
+                    Text(L.t(app.settings.preferViewOnly ? "view_only_hint" : "terminal_connect_hint"))
+                        .font(.footnote).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
                 }
                 CodeBoxes(digits: digits, focused: focused, error: app.connectError != nil)
                     .contentShape(Rectangle())
@@ -190,33 +313,32 @@ struct ConnectView: View {
                     .buttonBorderShape(.roundedRectangle(radius: 12))
                     .tint(Theme.cardHi)
                     Spacer()
+                    if app.settings.preferExtension, Code.parse(digits) != nil, !connecting {
+                        Button(L.t("connect")) { submit() }
+                    }
                 }
-                // 终端、仅观看和控制并排。输满控制码时用的是最近一次点的那种（实心的）。
-                HStack(spacing: 6) {
-                    modeButton("terminal", terminal: true)
-                    modeButton("view_only", viewOnly: true)
-                    modeButton("control")
-                }
-                Text(L.t(app.settings.preferViewOnly ? "view_only_hint" : "terminal_connect_hint")).font(.footnote).foregroundStyle(Theme.sub)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .animation(.easeInOut(duration: 0.2), value: app.connectError)
     }
 
     /// 输满控制码、粘贴控制码时按实心按钮连接。
-    private func modeButton(_ label: String, terminal: Bool = false, viewOnly: Bool = false) -> some View {
-        let primary = app.settings.preferTerminal == terminal && app.settings.preferViewOnly == viewOnly
-        let busy = terminal ? connectingTerminal : connecting && app.session?.requestedViewOnly == viewOnly
+    private func modeButton(_ label: String, terminal: Bool = false, viewOnly: Bool = false, extend: Bool = false) -> some View {
+        let primary = app.settings.preferTerminal == terminal && app.settings.preferViewOnly == viewOnly && app.settings.preferExtension == extend
+        let busy = terminal ? connectingTerminal : connecting && app.session?.requestedViewOnly == viewOnly && (app.session?.extensionSize != nil) == extend
         return Button {
             if busy {
-                if terminal { app.closeTerminal() } else { app.closeSession() }
+                if terminal {
+                    if let t = app.terminals.first(where: { $0.code == app.connectingTerminalCode }) { app.closeTerminal(t) }
+                } else { app.closeSession() }
                 return
             }
             var settings = app.settings
             settings.preferTerminal = terminal
             settings.preferViewOnly = viewOnly
+            settings.preferExtension = extend
             app.settings = settings
+            if extend && !primary { focused = false; return }
             if Code.parse(digits) != nil { submit() } else { focused = true }
         } label: {
             if busy {
@@ -242,7 +364,17 @@ struct ConnectView: View {
         }
         focused = false
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if app.settings.preferTerminal { openTerminal(code) } else { app.connect(code: code) }
+        if app.settings.preferTerminal { openTerminal(code) } else { openDevice(code) }
+    }
+
+    private func openDevice(_ code: String) {
+        if app.settings.preferExtension {
+            let size = chosenSize(screenResolution)
+            guard size.valid else { sizeError = true; return }
+            app.connect(code: code, extensionSize: size)
+        } else {
+            app.connect(code: code)
+        }
     }
 
     private func openTerminal(_ code: String) {
@@ -263,12 +395,12 @@ struct ConnectView: View {
                 }
             } else {
                 ForEach(app.devices.list) { d in
-                    DeviceRow(app: app, device: d, openTerminal: { openTerminal($0) })
+                    DeviceRow(app: app, device: d, openDevice: openDevice, openTerminal: openTerminal)
                         .contextMenu {
                             Button { openTerminal(d.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
                             if d.os == .windows || d.os == .mac {
                                 Toggle(L.t("device_auto_privacy"), isOn: Binding(
-                                    get: { d.autoPrivacy ?? false },
+                                    get: { d.autoPrivacy == true },
                                     set: { app.devices.setAutoPrivacy(d.code, on: $0) }
                                 ))
                             }
@@ -363,10 +495,11 @@ private struct ModeButtonStyle: ButtonStyle {
     }
 }
 
-/// “我的设备”里的一行：点一下连远程画面，右边的终端图标只开终端（不传画面）
+/// “我的设备”里的一行：点一下按当前的画面模式连接，右边的终端图标只开终端（不传画面）
 struct DeviceRow: View {
     let app: AppModel
     let device: SavedDevice
+    var openDevice: (String) -> Void
     var openTerminal: (String) -> Void = { _ in }
 
     private var session: RemoteSession? { app.session?.code == device.code ? app.session : nil }
@@ -387,7 +520,7 @@ struct DeviceRow: View {
     var body: some View {
         Button {
             if waiting { return }
-            app.connect(code: device.code)
+            openDevice(device.code)
         } label: {
             HStack(spacing: 14) {
                 DeviceIcon(os: device.os)
@@ -473,7 +606,7 @@ struct PairingSheet: View {
         if request.terminal {
             app.openTerminal(code: request.code, pairing: code)
         } else {
-            app.connect(code: request.code, pairing: code, viewOnly: request.viewOnly)
+            app.connect(code: request.code, pairing: code, viewOnly: request.viewOnly, extensionSize: request.extensionSize)
         }
     }
 }

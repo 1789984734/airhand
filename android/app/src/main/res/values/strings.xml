@@ -191,7 +191,6 @@
     <string name="cat_mouse_touch">Mouse &amp; touch</string>
     <string name="cat_keyboard">Keyboard &amp; input</string>
     <string name="cat_on_screen_keys">On-screen keys</string>
-    <string name="cat_connection">Connection</string>
     <string name="menu_gaming">Game</string>
     <string name="on_screen_keys_game_note">Set up gamepads and on-screen keys in the session menu → Game. Layouts are remembered for each computer.</string>
     <string name="settings_server">Server</string>
@@ -330,7 +329,7 @@
 
     <!-- Remote terminal (no screen, see TerminalSession / TerminalActivity) -->
     <string name="terminal">Terminal</string>
-    <string name="terminal_open">Open a terminal (no screen)</string>
+    <string name="terminal_open">Open terminal</string>
     <string name="terminal_computer_only">Terminal requires a computer</string>
     <string name="terminal_connect_hint">Run commands on a computer without streaming its screen.</string>
     <string name="terminal_active">Terminal × %1$d · tap to return</string>
@@ -439,6 +438,40 @@
     <string name="scroll_section_touch">Two-finger touch scroll</string>
     <string name="menu_clipboard">Clipboard</string>
     <string name="menu_displays">Displays</string>
+    <string name="virtual_title">Virtual display settings</string>
+    <string name="virtual_resolution">Desktop resolution</string>
+    <string name="virtual_primary">Match host primary display</string>
+    <string name="virtual_follow">Follow this screen</string>
+    <string name="virtual_scale">Windows display scale</string>
+    <string name="virtual_recommended">Windows recommended</string>
+    <string name="virtual_apply">Apply to virtual display</string>
+    <string name="virtual_prepared">Applies to display isolation or a headless desktop during this session, not physical monitors or the privacy screen.</string>
+    <string name="virtual_applying">Adjusting virtual display…</string>
+    <string name="virtual_ready">Current virtual display. Changes may briefly pause video.</string>
+    <string name="virtual_deferred">To keep the display isolated, the driver won’t restart. This resolution takes effect next time you enable isolation in this session.</string>
+    <string name="virtual_failed">Couldn’t apply this resolution. Try another size.</string>
+    <string name="virtual_scale_failed">Windows couldn’t apply this scale. Try the recommended value or check custom scaling in Windows.</string>
+    <string name="virtual_shared">Changes are unavailable while multiple controllers share the display.</string>
+    <string name="extension_mode">Extend display</string>
+    <string name="extension_resolution">Second display resolution</string>
+    <string name="extension_local">Match this screen</string>
+    <string name="extension_custom">Custom</string>
+    <string name="extension_presets">Choose a resolution preset</string>
+    <string name="extension_native">Native</string>
+    <string name="extension_follow">Auto-rotate</string>
+    <string name="extension_landscape">Landscape</string>
+    <string name="extension_portrait">Portrait</string>
+    <string name="extension_auto">Rotate the second display with this device</string>
+    <string name="extension_shared">Orientation is locked while sharing this display.</string>
+    <string name="extension_update">Update the host to rotate the second display during a session.</string>
+    <string name="extension_width">Width (px)</string>
+    <string name="extension_height">Height (px)</string>
+    <string name="extension_invalid">Use whole numbers from 320 to 8192 and no more than 8192 × 4320 pixels in total.</string>
+    <string name="extension_off">Use this device as an extra monitor without changing what you see on the computer</string>
+    <string name="extension_starting">Adding a display. The picture will switch automatically</string>
+    <string name="extension_privacy">Turn off privacy mode and reconnect to extend the display.</string>
+    <string name="extension_failed">Could not extend at this resolution. Check that the main display is on and other second display sessions use the same resolution, then reconnect.</string>
+    <string name="problem_extension_unavailable">Use a Mac or a Windows host with Airhand and the virtual display driver installed for all users. Update Airhand on both devices.</string>
     <string name="menu_fit">Fit screen</string>
     <string name="menu_fit_desc">Reset zoomed view to fit the screen</string>
     <string name="menu_to_landscape">To landscape</string>
@@ -452,31 +485,21 @@
     <string name="clipboard_sent">Sent to the remote clipboard</string>
     <string name="clipboard_type">Type it in</string>
     <string name="clipboard_type_desc">Types the text you copied into the focused field on the other side</string>
-    <string name="clip_sync">Sync the remote clipboard</string>
-    <string name="clip_sync_desc">Text and files copied on the other side are put on this device\'s clipboard</string>
 
-    <!-- Defaults for new connections (Connection category in settings) -->
-    <string name="privacy_default">Turn on privacy mode after connecting</string>
-    <string name="privacy_default_desc">New connections start with the other computer\'s displays blanked (it has to support and allow privacy mode). Sessions already open aren\'t affected; switch it from the session menu</string>
-    <string name="clipboard_default">Sync the clipboard after connecting</string>
-    <string name="clipboard_default_desc">New connections start by putting what the other side copies on this device\'s clipboard. Sessions already open aren\'t affected; switch it from the session menu</string>
-
-    <!-- Privacy mode (Windows and Mac hosts): the remote monitors go blank so only you see and control it; its keyboard and mouse still work, it just can't see anything -->
+    <!-- Privacy mode (Windows and Mac hosts) -->
     <string name="privacy_toggle">Privacy mode</string>
-    <string name="privacy_off">Blanks all of the remote computer\'s monitors, so only you can see and control it (the picture moves to a virtual display); its keyboard and mouse still work, it just can\'t see anything. Turns off by itself after you disconnect</string>
-    <string name="privacy_off_mac">Blanks all of the remote Mac\'s displays, so only you can see and control it; its keyboard, mouse and trackpad still work. Turns off by itself after you disconnect</string>
-    <string name="privacy_starting">Turning on: the remote computer is switching to a virtual display, this takes a few seconds</string>
+    <string name="privacy_off">Isolates the remote monitors or covers them with a privacy screen, as set on the host. The privacy screen doesn\'t hide the lock screen or UAC prompts and can leave local input enabled</string>
+    <string name="privacy_off_mac">Blanks all of the remote Mac\'s displays while its keyboard, mouse and trackpad keep working. Turns off by itself after you disconnect</string>
+    <string name="privacy_starting">Waiting for privacy mode. The privacy screen doesn\'t cover the lock screen or UAC prompts</string>
     <string name="privacy_starting_mac">Turning on</string>
-    <string name="privacy_on">On: the remote monitors are blank and its keyboard and mouse still work (it just can\'t see anything). Turns off after you disconnect; if the connection drops it waits 30 seconds for you to reconnect and stays on if you do</string>
-    <string name="privacy_on_mac">On: the remote Mac\'s displays are blank, its keyboard, mouse and trackpad still work. Turns off after you disconnect; if the connection drops it waits 30 seconds for you to reconnect and stays on if you do</string>
-    <string name="privacy_failed">Couldn\'t turn on privacy mode (%1$s), the remote screen is back to normal. You can try again</string>
-    <string name="privacy_unavailable">Not available on the remote computer: Airhand has to be installed for all users, together with the virtual display driver</string>
-    <string name="privacy_unavailable_mac">Not available on the remote Mac: someone at that Mac has to allow Airhand in System Settings → Privacy &amp; Security → Accessibility first (it\'s needed to watch its keyboard and mouse)</string>
-    <string name="privacy_not_allowed">The remote computer\'s settings don\'t allow privacy mode (privacy_mode in config.toml)</string>
+    <string name="privacy_on">On: the remote keyboard and mouse are disabled. Turns off when you disconnect; if the connection drops, waits 30 seconds for you to reconnect</string>
+    <string name="privacy_screen_only">Screen-only privacy is on. The keyboard and mouse at the remote computer still work</string>
+    <string name="privacy_failed">Privacy mode is off. The remote screen may still be visible (%1$s)</string>
+    <string name="privacy_unavailable">The selected privacy method is unavailable. Isolation requires the virtual display driver. On Windows 10 2004 or later, choose Privacy screen in Settings → This device on the host</string>
+    <string name="privacy_unavailable_mac">Privacy mode is unavailable on the remote Mac. Allow Airhand in System Settings → Privacy &amp; Security → Accessibility on that Mac</string>
+    <string name="privacy_not_allowed">Privacy mode is disabled on the remote computer</string>
+    <string name="privacy_not_started">Privacy mode is off. The remote screen may still be visible.</string>
     <string name="privacy_note">Someone at the remote computer can end privacy mode by disconnecting it from the network or restarting it</string>
-    <!-- Hold: privacy mode stays on after remote control ends, without locking the screen -->
-    <string name="privacy_hold">Hold</string>
-    <string name="privacy_hold_desc">Keeps the remote computer\'s privacy mode on after remote control ends, without locking its screen. It ends when someone at that computer presses Esc 5 times, when you turn privacy mode off, or when Airhand quits there</string>
 
     <!-- Gamepads: gamepads connected to this device are plugged into the remote computer as Xbox 360 controllers -->
     <string name="gamepads">Gamepads</string>
@@ -669,7 +692,9 @@
 
     <!-- Notices from the host -->
     <string name="notice_no_displays">The other device has no display to capture</string>
-    <string name="notice_wayland">The other computer runs a Wayland desktop: only X11 (XWayland) apps can be captured and controlled. Log in with an X11 (Xorg) session there</string>
+    <string name="notice_wayland">Wayland screen sharing failed. Check the sharing mode and compositor support on the remote computer. For portal sharing, also check PipeWire and gstreamer1.0-pipewire, then reconnect</string>
+    <string name="notice_wayland_waiting">Waiting for someone at the remote computer to select a screen and allow sharing in the system dialog</string>
+    <string name="notice_wayland_input">Full keyboard and mouse control is unavailable. Check the Wayland sharing mode, input permissions and compositor support on the remote computer</string>
     <string name="notice_capture_failed">Screen capture failed on the other device, retrying: %1$s</string>
     <string name="notice_audio_failed">The other device can\'t capture sound: %1$s</string>
     <string name="notice_android_no_input">Remote control (the accessibility service) is off on the other phone: you can watch but not operate it</string>

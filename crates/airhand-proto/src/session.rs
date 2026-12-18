@@ -152,20 +152,25 @@
 //! 见 [`crate::files`]。消息包在 [`HostMsg::Files`] / [`ControllerMsg::Files`] 里，走哪条通道看里面的消息。
 //! 文字和文件互相取代：剪贴板里只有最近的一样。
 //!
+//! # 无线扩展屏
+//!
+//! 独立扩展屏会话在握手里指定分辨率，确认后再建屏，只有独立屏就绪才采集。支持的被控端在 Hello 后用
+//! [`HostMsg::Extension`] 报告本会话的状态。报告了方向的独占扩展屏就绪后可用 [`ControllerMsg::OrientExtension`]
+//! 切换横竖屏，不改变长短边的像素数。旧控制端在普通桌面会话里用 [`ControllerMsg::Extend`]
+//! 申请一块独立的桌面，开好后被控端自动切过去（照常发 [`HostMsg::Displays`]），把本机鼠标画进画面。
+//! 关闭时回到原来的视图，最后一个使用它的会话关闭或离开就撤屏。防窥优先，不能用扩展屏解除防窥。
+//!
 //! # 防窥模式
 //!
-//! 控制端可以让被控端的本机屏幕看不到画面（本机的键盘鼠标照常能用），只有控制端能看
-//! （装了虚拟显示器驱动的 Windows 被控端、允许了"辅助功能"的 macOS 被控端支持）：
+//! 控制端可以让被控端隐藏本机桌面，是否同时阻止本机键盘鼠标由被控端选择。具体方式由被控端选择
+//! （Windows 物理屏幕隔离或隐私屏保、允许了"辅助功能"的 macOS 被控端只遮屏）：
 //!
 //! * 被控端在 [`HostMsg::Hello`] 之后发 [`HostMsg::Privacy`]，说明现在能不能开、开着没有（[`PrivacyState`]），
 //!   之后有变化再发。不支持的被控端不发，控制端也就不显示这个开关；
 //! * 控制端用 [`ControllerMsg::Privacy`] 打开、关闭。开着是整台被控端的事：几个控制端看到的是同一个状态，
 //!   哪一个都能关；打开它的控制端都断开了，过一会儿（给它重连的时间）自动关闭；
 //! * 重连时控制端在握手的介绍里说要不要开着（[`crate::handshake::ControllerIntro::privacy`]）：被控端一开始就
-//!   保持防窥，本机屏幕不会在重连的间隙露出来；
-//! * **挂机**：控制端用 [`ControllerMsg::PrivacyHold`] 让防窥在远程控制结束后一直开着（不锁屏、不自动关闭），
-//!   被控端用 [`HostMsg::PrivacyHold`] 告诉控制端现在挂着没有。挂机不自己打开防窥：没有控制端开着防窥时什么也不做。
-//!   被控端上连按 5 次 Esc、或者控制端关掉防窥，都解除挂机。
+//!   保持防窥，本机屏幕不会在重连的间隙露出来。
 //!
 //! # 远程终端
 //!
@@ -284,11 +289,17 @@ pub enum HostMsg {
     /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(17)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermEvent>),
-    /// 挂机开着没有（见模块说明的"防窥模式"）。Hello 之后发一次，之后有变化再发；不支持的被控端不发
+    /// 本会话的无线扩展屏。没有这项功能的平台不发
     #[n(18)]
-    PrivacyHold {
+    Extension {
         #[n(0)]
-        on: bool,
+        state: ExtensionState,
+        /// 当前请求的方向，切换时随 starting 确认。旧版本、普通桌面和正方形屏幕省略。
+        #[n(1)]
+        landscape: Option<bool>,
+        /// 共用期间不能切换方向。
+        #[cbor(n(2), skip_if = "is_false")]
+        shared: bool,
     },
     /// 应用会话：选择时是可选窗口列表，选中后只报告该窗口。first_seq 是该窗口的首帧序号，
     /// 控制和视频通道独立到达，换窗口时不能把上一窗口的在途帧显示在新窗口里。
@@ -319,8 +330,10 @@ pub enum HostMsg {
         #[n(1)]
         failed: bool,
     },
+    /// Windows 被控端确认会话后才报告。None 撤回能力（例如改用了隐私屏保）。
+    #[n(23)]
+    VirtualDisplay(#[n(0)] Option<VirtualDisplayStatus>),
     /// 诊断不决定选路，实际媒体路径仍只由 MediaPath 和直连存活状态决定。
-    /// 编号 23 是上游的虚拟显示器报告（#255，本 fork 没有合入），留着空号以保持线上兼容。
     #[n(24)]
     PathReport(#[n(0)] PathReport),
     /// 普通桌面的实际权限。首次发送也表示支持会话内切换；本机限制解除后仍等对方主动恢复控制。
@@ -338,6 +351,12 @@ pub enum HostMsg {
         generation: u32,
         #[n(1)]
         state: CameraState,
+    },
+    /// 屏幕标注：非零是当前桌面布局的代号。切屏、权限变化时清除旧笔迹；0 撤回能力。
+    #[n(27)]
+    Annotation {
+        #[n(0)]
+        generation: u32,
     },
 }
 
@@ -358,6 +377,59 @@ open_enum! {
 /// 反向 Video(0)：每条帧流的密文里是 `generation u32 LE | 一张 1280×720 的基线 JPEG`。
 /// 和正向屏幕不同方向的密钥、独立计数；只保留最新的完整帧。最大 512 KiB，不含代号。
 pub const MAX_CAMERA_JPEG: usize = 512 * 1024;
+
+/// 只改 Airhand 的虚拟屏。0 × 0 跟随主屏（独立扩展屏保留握手尺寸）。
+/// scale: 0 跟随主屏，1 Windows 推荐，其余为百分比；与串流画质无关。
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct VirtualDisplaySettings {
+    #[n(0)]
+    pub width: u32,
+    #[n(1)]
+    pub height: u32,
+    #[n(2)]
+    pub scale: u16,
+    /// 尺寸来自控制端；方向变化时由控制端发送新的绝对尺寸。
+    #[n(3)]
+    pub follow: bool,
+}
+
+impl VirtualDisplaySettings {
+    pub fn valid(self) -> bool {
+        let size = crate::handshake::ExtensionResolution {
+            width: self.width,
+            height: self.height,
+        };
+        (size.valid() || (!self.follow && self.width == 0 && self.height == 0))
+            && matches!(self.scale, 0 | 1 | 100 | 125 | 150 | 175 | 200)
+    }
+}
+
+open_enum! {
+    pub enum VirtualDisplayState {
+        Prepared = 0 => "prepared",
+        Applying = 1 => "applying",
+        Ready = 2 => "ready",
+        Deferred = 3 => "deferred",
+        Failed = 4 => "failed",
+        ScaleFailed = 5 => "scaleFailed",
+        Shared = 6 => "shared",
+    }
+}
+
+/// 请求与读回值分开：没启用、还没有读到或 Windows 不支持时读回值为 0。
+#[derive(Encode, Decode, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VirtualDisplayStatus {
+    #[n(0)]
+    pub settings: VirtualDisplaySettings,
+    #[n(1)]
+    pub state: VirtualDisplayState,
+    #[n(2)]
+    pub width: u32,
+    #[n(3)]
+    pub height: u32,
+    #[n(4)]
+    pub scale: u16,
+}
 
 open_enum! {
     pub enum DeviceActionStatus {
@@ -413,6 +485,20 @@ open_enum! {
 }
 
 open_enum! {
+    /// 无线扩展屏：不认识的状态按不可用处理
+    pub enum ExtensionState {
+        Unavailable = 0 => "unavailable",
+        Off = 1 => "off",
+        Starting = 2 => "starting",
+        On = 3 => "on",
+        /// 防窥模式占用了虚拟显示器
+        Privacy = 4 => "privacy",
+        /// 没得到可单独采集的第二块屏，已放弃，可以重试
+        Failed = 5 => "failed",
+    }
+}
+
+open_enum! {
     /// 被控端能不能接手柄（见模块说明的"手柄"）。不认识的值（对方版本新增的）控制端当作不支持
     pub enum GamepadSupport {
         /// 这台被控端的平台不支持（例如 macOS）
@@ -454,19 +540,21 @@ pub mod gamepad_buttons {
 open_enum! {
     /// 被控端的防窥模式（见模块说明的"防窥模式"）。不认识的值（对方版本新增的）控制端当作不支持
     pub enum PrivacyState {
-        /// 这台被控端还不能开：Windows 没有装虚拟显示器驱动，或者 Airhand 不是为所有用户安装的；
-        /// macOS 没有允许 Airhand 使用"辅助功能"（看着本机的键盘鼠标要用到）
+        /// 这台被控端还不能开：Windows 所选方式需要的驱动、系统版本或权限不满足；
+        /// macOS 没有允许 Airhand 使用"辅助功能"（监听本机操作、注入远程输入要用到）
         Unavailable = 0 => "unavailable",
         /// 被控端的设置不允许
         NotAllowed = 1 => "notAllowed",
         /// 能开，现在关着
         Off = 2 => "off",
-        /// 正在打开（Windows 换成虚拟显示器要几秒钟）
+        /// 正在打开或等待恢复（Windows 隐私屏保无法覆盖安全桌面）
         Starting = 3 => "starting",
-        /// 开着：本机的显示器不显示画面（本机的键盘鼠标照常能用，只是本机的人看不到画面）
+        /// 开着：本机桌面已隔离或遮盖，本机的键盘鼠标不起作用
         On = 4 => "on",
         /// 刚才没能打开（已经恢复原样），detail 给出原因
         Failed = 5 => "failed",
+        /// 桌面已遮盖，但本机键鼠也能操作（Windows 隐私屏保可选；macOS 仅遮屏）。
+        ScreenOnly = 6 => "screenOnly",
     }
 }
 
@@ -571,10 +659,12 @@ impl HostMsg {
             | HostMsg::PathReport(_)
             | HostMsg::Mic { .. }
             | HostMsg::Camera { .. }
+            | HostMsg::Annotation { .. }
             | HostMsg::Privacy { .. }
-            | HostMsg::PrivacyHold { .. }
             | HostMsg::HostMute { .. }
             | HostMsg::ViewOnly { .. }
+            | HostMsg::VirtualDisplay(_)
+            | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
             | HostMsg::Terminal(_) => SessionLane::Control,
@@ -597,7 +687,7 @@ pub enum Notice {
     /// 被控端没有可以采集的显示器
     #[n(0)]
     NoDisplays,
-    /// 被控端是 Wayland 桌面：只能采集和操作 X11（XWayland）程序
+    /// Wayland 被控端无法通过桌面门户共享屏幕，检查门户和 PipeWire 后需要重新连接
     #[n(1)]
     Wayland,
     /// 屏幕采集失败（被控端会自动重试）。`detail` 是给排查问题用的技术信息：英文，
@@ -623,7 +713,8 @@ pub enum Notice {
     AudioRecovered,
     /// 被控端缺少只能由那台设备的用户授予的权限：`screen` 缺了就没有画面和声音，`input` 缺了就不能操作。
     /// macOS 是"系统设置 → 隐私与安全性"里的"屏幕与系统录音"和"辅助功能"；Android 是 Airhand 的
-    /// "远程操作"（无障碍服务），屏幕录制在开始共享时已经同意过，不会缺。
+    /// "远程操作"（无障碍服务），屏幕录制在开始共享时已经同意过，不会缺。Linux Wayland 是
+    /// 桌面门户正在等待屏幕共享授权，或只授予了部分键鼠权限。
     ///
     /// 会话开始时缺少权限就发一次，之后权限有变化再发；两项都为 false 表示已经全部授予，
     /// 控制端据此撤下之前的提示。
@@ -658,7 +749,7 @@ pub enum Notice {
 open_enum! {
     /// 被控端结束会话的原因
     pub enum ByeReason {
-        /// 被控端的用户断开了所有控制端
+        /// 被控端的用户主动断开（例如停止屏幕共享或断开所有控制端）
         Kicked = 0 => "kicked",
         /// 被控端的用户更换了控制码（所有控制端随之断开）
         CodeChanged = 1 => "codeChanged",
@@ -882,6 +973,47 @@ impl Codec {
     }
 }
 
+/// 屏幕标注。每次落笔提交一条完整折线（箭头、方框等由控制端生成），不靠配对的按下 / 松开。
+/// 撤销和清空只影响本次会话，绝不注入键鼠。
+#[derive(Encode, Decode, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Annotation {
+    #[n(0)]
+    Stroke {
+        /// 正在看的显示器序号，不是视频流序号。
+        #[n(0)]
+        display: u8,
+        /// 0xRRGGBB，线宽以显示器物理像素为单位。
+        #[n(1)]
+        color: u32,
+        #[n(2)]
+        width: u8,
+        /// 相对该屏的横纵坐标，0 和 65535 分别为首尾像素。
+        #[n(3)]
+        points: Vec<(u16, u16)>,
+    },
+    #[n(1)]
+    Undo,
+    #[n(2)]
+    Clear,
+}
+
+impl Annotation {
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::Stroke {
+                color,
+                width,
+                points,
+                ..
+            } => {
+                *color <= 0xffffff && (1..=32).contains(width) && (2..=2048).contains(&points.len())
+            }
+            Self::Undo | Self::Clear => true,
+        }
+    }
+}
+
 /// 控制端 → 被控端。变体的编号是线上的类型，不能改、不能复用。走哪条通道见模块说明
 #[derive(Encode, Decode, Debug, Clone)]
 pub enum ControllerMsg {
@@ -955,9 +1087,9 @@ pub enum ControllerMsg {
     /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(14)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermRequest>),
-    /// 打开 / 关闭挂机：远程控制结束后防窥一直开着（见模块说明的"防窥模式"）。被控端不支持时什么也不做
+    /// 打开 / 关闭本会话的无线扩展屏（见模块说明）
     #[n(15)]
-    PrivacyHold {
+    Extend {
         #[n(0)]
         on: bool,
     },
@@ -976,7 +1108,16 @@ pub enum ControllerMsg {
         #[n(0)]
         on: bool,
     },
-    /// 仅在收到 HostMsg::ViewOnly 后请求切换。以被控端回报的实际权限为准。
+    /// 只在独立扩展屏报告了方向且不共享时发送。用绝对方向，重复请求不会反复翻转。
+    #[n(18)]
+    OrientExtension {
+        #[n(0)]
+        landscape: bool,
+    },
+    /// 仅在收到 VirtualDisplay 能力后发送，不会打开防窥或切换显示器。
+    #[n(19)]
+    VirtualDisplay(#[n(0)] VirtualDisplaySettings),
+    /// 只在收到 [`HostMsg::ViewOnly`] 后请求切换。以被控端回报的实际权限为准。
     #[n(20)]
     ViewOnly {
         #[n(0)]
@@ -987,6 +1128,14 @@ pub enum ControllerMsg {
     Camera {
         #[n(0)]
         generation: u32,
+    },
+    /// 只在收到 [`HostMsg::Annotation`] 的非零代号后发送。
+    #[n(22)]
+    Annotate {
+        #[n(0)]
+        generation: u32,
+        #[n(1)]
+        action: Annotation,
     },
 }
 
@@ -1008,8 +1157,11 @@ impl ControllerMsg {
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Camera { .. }
+            | Self::Annotate { .. }
             | Self::Privacy { .. }
-            | Self::PrivacyHold { .. }
+            | Self::Extend { .. }
+            | Self::OrientExtension { .. }
+            | Self::VirtualDisplay(_)
             | Self::Terminal(_) => SessionLane::Control,
         }
     }
@@ -1675,16 +1827,6 @@ mod tests {
         let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&on).unwrap()).unwrap();
         assert!(matches!(back, ControllerMsg::Privacy { on: true }));
 
-        // 挂机
-        let hold = HostMsg::PrivacyHold { on: true };
-        assert_eq!(hold.lane(), SessionLane::Control);
-        let back: HostMsg = minicbor::decode(&minicbor::to_vec(&hold).unwrap()).unwrap();
-        assert!(matches!(back, HostMsg::PrivacyHold { on: true }));
-        let hold = ControllerMsg::PrivacyHold { on: false };
-        assert_eq!(hold.lane(), SessionLane::Control);
-        let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&hold).unwrap()).unwrap();
-        assert!(matches!(back, ControllerMsg::PrivacyHold { on: false }));
-
         // 按钮不认识的输入事件：解得出来，被控端不执行
         let e = InputEvent::MouseButton {
             button: MouseButton::Unknown(12),
@@ -1772,8 +1914,13 @@ mod tests {
             json!(["noDevice", "ready"])
         );
         assert_eq!(
-            serde_json::to_value([PrivacyState::NotAllowed, PrivacyState::On]).unwrap(),
-            json!(["notAllowed", "on"])
+            serde_json::to_value([
+                PrivacyState::NotAllowed,
+                PrivacyState::On,
+                PrivacyState::ScreenOnly
+            ])
+            .unwrap(),
+            json!(["notAllowed", "on", "screenOnly"])
         );
         assert_eq!(
             serde_json::to_value(StreamView {

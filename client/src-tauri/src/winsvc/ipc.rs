@@ -113,11 +113,6 @@ pub enum ToAgent {
     SetSoftwareCursor {
         on: bool,
     },
-    /// 控制台自己的显示偏好（画面增强、本地光标、滚屏方式、新连接默认的防窥模式 / 剪贴板同步，见
-    /// [`crate::config::ConsolePrefs`]）：写进 config.toml（托盘没有写安装目录的权限）
-    SetConsolePrefs {
-        prefs: crate::config::ConsolePrefs,
-    },
     /// 仅控制本机作为控制端时的默认播放行为。
     SetPlayRemoteSound {
         on: bool,
@@ -139,6 +134,16 @@ pub enum ToAgent {
     },
     EndTerminal {
         number: u32,
+    },
+    SetUsbKeyboardMouse {
+        on: bool,
+    },
+    /// 虚拟显示器渲染显卡。被控端核对名称并保存后，通过 HostStatus 通知托盘。
+    SetVirtualDisplayGpu {
+        gpu: String,
+    },
+    SetPrivacySettings {
+        change: crate::host::virtual_display::settings::Change,
     },
     /// 托盘菜单、控制台里选的更新通道和要不要自动检查更新（见 `crate::update`）：写进 config.toml。
     /// 检查和安装由托盘做，服务里的被控端只管记下来
@@ -363,15 +368,6 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
                 Err(e) => warn!("can't save the software cursor setting: {e}"),
             }
         }
-        ToAgent::SetConsolePrefs { prefs } => {
-            let r = tokio::task::spawn_blocking(move || crate::config::save_console_prefs(&prefs))
-                .await;
-            match r {
-                Ok(Ok(())) => debug!("console preferences saved"),
-                Ok(Err(e)) => warn!("can't save the console preferences: {e:#}"),
-                Err(e) => warn!("can't save the console preferences: {e}"),
-            }
-        }
         ToAgent::SetPlayRemoteSound { on } => {
             let r = tokio::task::spawn_blocking(move || crate::config::save_play_remote_sound(on))
                 .await;
@@ -402,6 +398,26 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
             });
         }
         ToAgent::EndTerminal { number } => terminal::host().terminate(number),
+        ToAgent::SetUsbKeyboardMouse { on } => {
+            let hub = hub.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || crate::host::set_usb_keyboard_mouse(&hub, on))
+                    .await;
+        }
+        ToAgent::SetVirtualDisplayGpu { gpu } => {
+            let hub = hub.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::host::virtual_display::gpu::set(&hub, gpu)
+            })
+            .await;
+        }
+        ToAgent::SetPrivacySettings { change } => {
+            let hub = hub.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::host::virtual_display::settings::set(&hub, change)
+            })
+            .await;
+        }
         ToAgent::SetUpdate { channel, check } => {
             let r = tokio::task::spawn_blocking(move || crate::config::save_update(channel, check))
                 .await;
@@ -536,13 +552,12 @@ async fn run(
 ) {
     let name = pipe_name(my_session());
     let mut seen_running = false;
-    // 断开期间选的界面语言、外观、软件光标、更新的设置、控制台的显示偏好：连上之后先发，不然就没记进配置文件
+    // 断开期间选的界面和更新偏好：连上之后先发，不然就没记进配置文件
     let mut lang = None;
     let mut theme = None;
     let mut software_cursor = None;
     let mut play_remote_sound = None;
     let mut update = None;
-    let mut prefs = None;
     loop {
         match open(&name) {
             Ok(pipe) => {
@@ -552,7 +567,6 @@ async fn run(
                     software_cursor.take(),
                     play_remote_sound.take(),
                     update.take(),
-                    prefs.take(),
                 ];
                 if let Err(e) =
                     talk(pipe, &hub, &mut rx, &mut reads, &mut seen_running, first).await
@@ -572,7 +586,7 @@ async fn run(
             }
             Err(_) => {}
         }
-        // 断开期间的命令作废，选的界面语言、外观、软件光标、更新的设置、控制台的显示偏好除外（只留最后一次）
+        // 断开期间的命令作废，上面这些偏好除外（只留最后一次）
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 ToAgent::SetLanguage { .. } => lang = Some(msg),
@@ -580,7 +594,6 @@ async fn run(
                 ToAgent::SetSoftwareCursor { .. } => software_cursor = Some(msg),
                 ToAgent::SetPlayRemoteSound { .. } => play_remote_sound = Some(msg),
                 ToAgent::SetUpdate { .. } => update = Some(msg),
-                ToAgent::SetConsolePrefs { .. } => prefs = Some(msg),
                 _ => {}
             }
         }
@@ -669,7 +682,7 @@ async fn talk(
     rx: &mut mpsc::UnboundedReceiver<ToAgent>,
     reads: &mut mpsc::Receiver<TerminalRead>,
     seen_running: &mut bool,
-    first: [Option<ToAgent>; 6],
+    first: [Option<ToAgent>; 5],
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut lines = BufReader::new(r).lines();
@@ -771,6 +784,78 @@ mod tests {
         assert_eq!(next().await.host.lock_on_end, Some(true));
         assert!(crate::host::ending::lock_on_end());
         crate::host::ending::set_lock_on_end(false);
+
+        for on in [false, true] {
+            send_line(&mut w, &ToAgent::SetUsbKeyboardMouse { on })
+                .await
+                .unwrap();
+            assert_eq!(next().await.host.usb_keyboard_mouse, Some(on));
+        }
+
+        // 托盘和服务只交换策略、方式、有没有图片和保存结果，状态中没有图片内容。
+        use crate::config::PrivacyPolicy;
+        use crate::host::virtual_display::settings::Change;
+        let privacy = status::PrivacySettings {
+            policy: Some(PrivacyPolicy::Manual),
+            saver: Some(true),
+            saver_usb: Some(false),
+            ..Default::default()
+        };
+        hub.send_modify(|s| s.host.privacy_settings = Some(privacy));
+        assert_eq!(next().await.host.privacy_settings, Some(privacy));
+        send_line(
+            &mut w,
+            &ToAgent::SetPrivacySettings {
+                change: Change::Image(Some("invalid".into())),
+            },
+        )
+        .await
+        .unwrap();
+        let saved = next().await.host.privacy_settings.unwrap();
+        assert!(saved.failed && !saved.image);
+        assert_eq!(saved.revision, 1);
+        for on in [true, false] {
+            send_line(
+                &mut w,
+                &ToAgent::SetPrivacySettings {
+                    change: Change::SaverUsb(on),
+                },
+            )
+            .await
+            .unwrap();
+            let saved = next().await.host.privacy_settings.unwrap();
+            assert!(!saved.failed);
+            assert_eq!(saved.saver_usb, Some(on));
+            assert_eq!(saved.saver, privacy.saver);
+            assert_eq!(saved.policy, privacy.policy);
+        }
+        for policy in [PrivacyPolicy::Automatic, PrivacyPolicy::Manual] {
+            send_line(
+                &mut w,
+                &ToAgent::SetPrivacySettings {
+                    change: Change::Policy(policy),
+                },
+            )
+            .await
+            .unwrap();
+            let saved = next().await.host.privacy_settings.unwrap();
+            assert!(!saved.failed);
+            assert_eq!(saved.policy, Some(policy));
+            assert_eq!(saved.saver, privacy.saver);
+        }
+
+        // 模拟装好了虚拟显示器。管道里发来的任意字符串不能写进配置；切回自动也要通知托盘。
+        hub.send_modify(|s| s.host.virtual_display_gpu = Some(String::new()));
+        assert_eq!(next().await.host.virtual_display_gpu.as_deref(), Some(""));
+        for gpu in ["not a GPU\n[host]", "default", ""] {
+            send_line(&mut w, &ToAgent::SetVirtualDisplayGpu { gpu: gpu.into() })
+                .await
+                .unwrap();
+            if gpu == "default" || gpu.is_empty() {
+                assert_eq!(next().await.host.virtual_display_gpu.as_deref(), Some(gpu));
+                assert_eq!(crate::host::virtual_display::gpu::preference(), gpu);
+            }
+        }
 
         send_line(&mut w, &ToAgent::NewCode).await.unwrap();
         let cmd = tokio::time::timeout(Duration::from_secs(5), cmd_rx.recv())

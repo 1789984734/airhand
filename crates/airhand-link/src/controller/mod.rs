@@ -66,8 +66,6 @@
 //! 被控端用 [`SessionEvent::Privacy`] 说明它能不能开、开着没有（见 `airhand_proto::session` 的"防窥模式"），
 //! 界面用 [`Command::Privacy`] 打开、关闭。断线重连时界面在连接选项里带上它（[`ConnectOptions::privacy`]）：
 //! 被控端一开始就保持着，本机屏幕不会在重连的间隙露出来。
-//! 界面用 [`Command::PrivacyHold`] 打开、关闭挂机（远程控制结束后防窥一直开着），被控端用
-//! [`SessionEvent::PrivacyHold`] 告诉界面现在挂着没有。
 //!
 //! # 远程终端
 //!
@@ -100,8 +98,8 @@ use airhand_proto::handshake::{
 };
 use airhand_proto::media;
 use airhand_proto::session::{
-    ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings,
-    StreamView,
+    Annotation, ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT,
+    QualitySettings, StreamView, VirtualDisplaySettings,
 };
 use airhand_proto::signal::{ClientMsg, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
 use airhand_proto::terminal::{MAX_INPUT, Resume, TermRequest, TermSize};
@@ -264,15 +262,28 @@ pub enum Command {
         sid: u32,
         generation: u32,
     },
+    Annotate {
+        sid: u32,
+        generation: u32,
+        action: Annotation,
+    },
     /// 打开 / 关闭被控端的防窥模式（见模块说明的"防窥模式"）。被控端不支持时什么也不做
     Privacy {
         sid: u32,
         on: bool,
     },
-    /// 打开 / 关闭挂机：远程控制结束后防窥一直开着（见模块说明的"防窥模式"）。被控端不支持时什么也不做
-    PrivacyHold {
+    /// 兼容旧控制台的桌面内开关。独立扩展屏用 [`ConnectOptions::extension`]。
+    Extend {
         sid: u32,
         on: bool,
+    },
+    OrientExtension {
+        sid: u32,
+        landscape: bool,
+    },
+    VirtualDisplay {
+        sid: u32,
+        settings: VirtualDisplaySettings,
     },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
@@ -362,8 +373,11 @@ impl Command {
             | Command::ViewOnly { sid, .. }
             | Command::Mic { sid, .. }
             | Command::Camera { sid, .. }
+            | Command::Annotate { sid, .. }
             | Command::Privacy { sid, .. }
-            | Command::PrivacyHold { sid, .. }
+            | Command::Extend { sid, .. }
+            | Command::OrientExtension { sid, .. }
+            | Command::VirtualDisplay { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -418,6 +432,9 @@ pub struct ConnectOptions {
     /// 以仅观看开始桌面会话。
     #[serde(default)]
     pub view_only: bool,
+    /// 独立扩展屏会话；首次连接和重连都在握手中传入像素尺寸。
+    #[serde(default)]
+    pub extension: Option<airhand_proto::handshake::ExtensionResolution>,
 }
 
 #[derive(Clone)]
@@ -547,14 +564,25 @@ impl ControllerService {
             opts.settings,
             opts.audio,
             opts.view,
-            opts.privacy && !opts.view_only,
+            opts.privacy && !opts.view_only && opts.extension.is_none(),
         );
         intro.route = (opts.route != RoutePolicy::Auto).then_some(opts.route);
-        intro.mode = match (opts.terminal, opts.application, opts.view_only) {
-            (false, false, false) => SessionMode::Desktop,
-            (true, false, false) => SessionMode::Terminal,
-            (false, true, false) => SessionMode::Application,
-            (false, false, true) => SessionMode::ViewOnly,
+        intro.mode = match (
+            opts.terminal,
+            opts.application,
+            opts.view_only,
+            opts.extension,
+        ) {
+            (false, false, false, None) => SessionMode::Desktop,
+            (true, false, false, None) => SessionMode::Terminal,
+            (false, true, false, None) => SessionMode::Application,
+            (false, false, true, None) => SessionMode::ViewOnly,
+            (false, false, false, Some(size)) => {
+                if !size.valid() {
+                    return Err(Problem::failed("invalid extension resolution"));
+                }
+                SessionMode::Extension(size)
+            }
             _ => return Err(Problem::failed("conflicting session modes")),
         };
         let (live, grant, link) = self
@@ -825,6 +853,16 @@ impl ControllerService {
             }
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
             Command::HostMute { sid, on } => (sid, ControllerMsg::HostMute { on }),
+            Command::Annotate {
+                sid,
+                generation,
+                action,
+            } => {
+                if generation == 0 || !action.valid() {
+                    return Ok(());
+                }
+                (sid, ControllerMsg::Annotate { generation, action })
+            }
             Command::ViewOnly { sid, on } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
@@ -838,7 +876,13 @@ impl ControllerService {
                 return s.tx.send(ControllerMsg::ViewOnly { on });
             }
             Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
-            Command::PrivacyHold { sid, on } => (sid, ControllerMsg::PrivacyHold { on }),
+            Command::Extend { sid, on } => (sid, ControllerMsg::Extend { on }),
+            Command::OrientExtension { sid, landscape } => {
+                (sid, ControllerMsg::OrientExtension { landscape })
+            }
+            Command::VirtualDisplay { sid, settings } => {
+                (sid, ControllerMsg::VirtualDisplay(settings))
+            }
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;

@@ -1,5 +1,6 @@
 //! 被控端服务：保持与服务器的连接（自动重连、取回原控制码），并为每个控制端请求启动会话。
 
+mod annotation;
 #[cfg(windows)]
 mod application;
 pub(crate) mod audio;
@@ -27,7 +28,11 @@ mod power;
 pub(crate) mod sck;
 mod session;
 pub(crate) mod terminal;
+#[cfg(windows)]
+mod user_process;
 pub mod virtual_display;
+#[cfg(target_os = "linux")]
+pub(crate) mod wayland;
 #[cfg(target_os = "linux")]
 pub(crate) mod x11;
 
@@ -70,7 +75,7 @@ pub(crate) fn dpi_aware<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// 被控端缺少的系统权限：`(屏幕与系统录音, 辅助功能)`，true = 缺少。目前只有 macOS 需要用户授权。
+/// 整个被控端缺少的系统权限：`(屏幕与系统录音, 辅助功能)`，true = 缺少。Wayland 的授权是每会话独立的。
 pub(crate) fn missing_permissions() -> (bool, bool) {
     #[cfg(target_os = "macos")]
     {
@@ -127,6 +132,28 @@ pub(crate) fn set_lock_on_end(hub: &StatusHub, on: bool) {
     // 勾选项被点击时系统已经翻转了勾选状态：没改成也要按现在的刷新一次
     let on = ending::lock_on_end();
     hub.send_modify(|s| s.host.lock_on_end = Some(on));
+}
+
+/// 同时控制桌面的会话共用键鼠。只在创建新的一套时读取，不在改设置时插拔设备。
+#[cfg(windows)]
+static USB_KEYBOARD_MOUSE: std::sync::LazyLock<Mutex<bool>> =
+    std::sync::LazyLock::new(|| Mutex::new(config::settings().usb_keyboard_mouse));
+
+#[cfg(windows)]
+fn usb_keyboard_mouse() -> bool {
+    *USB_KEYBOARD_MOUSE.lock().unwrap()
+}
+
+#[cfg(windows)]
+pub(crate) fn set_usb_keyboard_mouse(hub: &StatusHub, on: bool) {
+    // 多个托盘可以同时修改：按保存顺序更新偏好和界面。
+    let mut preference = USB_KEYBOARD_MOUSE.lock().unwrap();
+    if let Err(e) = config::save_usb_keyboard_mouse(on) {
+        warn!("can't save the USB keyboard and mouse setting: {e:#}");
+        return;
+    }
+    *preference = on;
+    hub.send_modify(|s| s.host.usb_keyboard_mouse = Some(on));
 }
 
 /// 菜单栏图标的菜单里切换"不自动睡眠"（macOS，见 [`power`]）：写进 config.toml，马上生效，菜单里跟着变。
@@ -199,13 +226,32 @@ impl HostService {
         // 不自动睡眠只有 macOS 有（菜单里只在知道现在的设置时显示）
         let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);
         let remote_terminal = Some(terminal::allowed());
+        #[cfg(windows)]
+        let usb_keyboard_mouse = Some(usb_keyboard_mouse());
+        #[cfg(not(windows))]
+        let usb_keyboard_mouse = None;
+        #[cfg(windows)]
+        let virtual_display_gpu =
+            virtual_display::available().then(virtual_display::gpu::preference);
+        #[cfg(not(windows))]
+        let virtual_display_gpu = None;
+        #[cfg(any(windows, target_os = "macos"))]
+        let privacy_settings = Some(virtual_display::settings::current());
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let privacy_settings = None;
         hub.send_if_modified(|s| {
             let changed = s.host.lock_on_end != lock_on_end
                 || s.host.prevent_sleep != prevent_sleep
-                || s.host.remote_terminal != remote_terminal;
+                || s.host.remote_terminal != remote_terminal
+                || s.host.usb_keyboard_mouse != usb_keyboard_mouse
+                || s.host.virtual_display_gpu != virtual_display_gpu
+                || s.host.privacy_settings != privacy_settings;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
             s.host.remote_terminal = remote_terminal;
+            s.host.usb_keyboard_mouse = usb_keyboard_mouse;
+            s.host.virtual_display_gpu = virtual_display_gpu;
+            s.host.privacy_settings = privacy_settings;
             changed
         });
         let gate = DesktopGate::load(hub.clone());

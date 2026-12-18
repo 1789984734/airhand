@@ -98,6 +98,12 @@ export const IconMonitor = (p: P) =>
       <path d="M8 20.5h8M12 16.5v4" />
     </>,
   );
+export const IconExtension = (p: P) => base(p, <>
+  <path d="M7 6.5V5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3" />
+  <rect x="2" y="6.5" width="15" height="11" rx="2" />
+  <path d="M9.5 17.5V21M6.25 21h6.5" />
+</>);
+
 // 设备系统标识：单色剪影，镂空处透出玻璃底色。
 export const IconApple = (p: P) => base(p,
   <path fill="currentColor" stroke="none" d="M16.9 1c.2 2.6-2.1 5.2-4.7 5.1C12 3.5 14.5 1.2 16.9 1ZM20.8 8.5c-3.3 2.1-3.1 6.3.6 8-1 2.6-3.4 6.5-5.6 6.5-1.4 0-2.2-.9-3.9-.9s-2.6.9-3.9.9c-2.6 0-5.8-5.8-5.8-10.1 0-4 2.7-6.7 5.9-6.7 1.5 0 2.9 1 3.9 1 1.1 0 2.8-1.2 4.6-1.1 1.7.1 3.2.9 4.2 2.4Z" />,
@@ -250,6 +256,11 @@ export const IconHistory = (p: P) =>
   base(p, <path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4v4h4M12 7.5V12l3 2" />);
 export const IconArrowRight = (p: P) => base(p, <path d="M5 12h14M13 6l6 6-6 6" />);
 export const IconPencil = (p: P) => base(p, <path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4" />);
+export const IconLine = (p: P) => base(p, <path d="M4 20 20 4" />);
+export const IconArrow = (p: P) => base(p, <path d="M4 20 20 4M9 4h11v11" />);
+export const IconRectangle = (p: P) => base(p, <rect x="3" y="5" width="18" height="14" rx="1" />);
+export const IconEllipse = (p: P) => base(p, <ellipse cx="12" cy="12" rx="9" ry="7" />);
+export const IconUndo = (p: P) => base(p, <path d="M9 4 3 10l6 6M4 10h10a6 6 0 0 1 6 6v3" />);
 /** 设置（标签栏右侧的主菜单） */
 export const IconSettings = (p: P) =>
   base(

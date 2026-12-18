@@ -201,7 +201,7 @@ internal fun sessionPages(mode: RemoteSession.Mode, os: OsKind, displays: Int, g
     add(SessionPage.QUICK)
     add(SessionPage.VIDEO)
     add(SessionPage.AUDIO)
-    if (displays > 1) add(SessionPage.DISPLAYS)
+    if (displays > 1 && mode != RemoteSession.Mode.EXTENSION) add(SessionPage.DISPLAYS)
     if (mode != RemoteSession.Mode.VIEW_ONLY) {
         add(SessionPage.MOUSE_TOUCH)
         add(SessionPage.KEYBOARD)

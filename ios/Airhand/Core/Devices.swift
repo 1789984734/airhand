@@ -14,7 +14,7 @@ struct SavedDevice: Codable, Equatable, Identifiable {
     var resume: String = ""
     /// 对方的端到端加密公钥（64 位十六进制）：之后只认它
     var hostKey: String? = nil
-    /// 旧版设备记录没有这一项时跟随默认关闭。只用于新建的远程桌面。
+    /// 旧版设备记录没有这一项，和关闭一样。只用于新建的远程桌面。
     var autoPrivacy: Bool? = nil
 
     var id: String { code }

@@ -2,6 +2,7 @@ package app.airhand.android.core
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 /** 视频编码格式，与 Rust 的 `airhand_proto::session::Codec` 对应（JSON 里是 `wire`，媒体包头里是 `id`） */
 enum class Codec(val id: Int, val wire: String, val mime: String, val label: String) {
@@ -97,6 +98,7 @@ data class Problem(
     companion object {
         private val FINAL = setOf(
             "kicked", "codeChanged", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
+            "extensionUnavailable",
         )
 
         fun parse(o: JSONObject?): Problem = if (o == null) Problem("failed", "?") else Problem(
@@ -252,9 +254,39 @@ enum class OsKind(val wire: String) {
     }
 }
 
+/** follow 只在本机使用，握手始终传确定的宽高。 */
+data class ExtensionResolution(val width: Int, val height: Int, val follow: Boolean = false) {
+    val valid get() = width in 320..8192 && height in 320..8192 && width * height <= 8192 * 4320
+    val landscape get() = width > height
+
+    fun oriented(wide: Boolean, follow: Boolean = this.follow) =
+        if (wide == landscape) copy(follow = follow) else ExtensionResolution(height, width, follow)
+
+    fun presets(): List<ExtensionResolution> = buildList {
+        for (scale in listOf(1.0, 0.75, 2.0 / 3, 0.5)) {
+            val size = ExtensionResolution((width * scale).roundToInt(), (height * scale).roundToInt())
+            if (!size.valid) continue
+            add(size.oriented(true))
+            if (size.width != size.height) add(size.oriented(false))
+        }
+    }
+}
+
+/** 对方的无线扩展屏（会话事件 `extension`），只对本会话生效。 */
+enum class ExtensionState(val wire: String) {
+    UNAVAILABLE("unavailable"), OFF("off"), STARTING("starting"), ON("on"), PRIVACY("privacy"), FAILED("failed");
+
+    val active get() = this == STARTING || this == ON
+    val usable get() = this != UNAVAILABLE && this != PRIVACY
+
+    companion object {
+        fun fromWire(s: String?): ExtensionState = entries.firstOrNull { it.wire == s } ?: UNAVAILABLE
+    }
+}
+
 /**
  * 被控端的防窥模式（会话事件 `privacy` 的 `state`），与 Rust 的 `airhand_proto::session::PrivacyState` 对应。
- * 对方是装了虚拟显示器驱动的 Windows、允许了"辅助功能"的 Mac 时才会说；不支持的被控端不说，界面也就没有这个开关
+ * 对方是 Windows 或 Mac 时才会说；不支持的被控端不说，界面也就没有这个开关
  */
 enum class PrivacyState(val wire: String) {
     /** 这台被控端开不了：Windows 没装虚拟显示器驱动 / 不是为所有用户安装的；Mac 没允许"辅助功能" */
@@ -269,10 +301,13 @@ enum class PrivacyState(val wire: String) {
     ON("on"),
 
     /** 刚才没能打开（对方已经恢复原样），detail 是原因 */
-    FAILED("failed");
+    FAILED("failed"),
+
+    /** 桌面已遮盖，本机键鼠仍能操作。 */
+    SCREEN_ONLY("screenOnly");
 
     /** 开关是开着的：开着或者正在打开 */
-    val active get() = this == ON || this == STARTING
+    val active get() = this == ON || this == SCREEN_ONLY || this == STARTING
 
     /** 这台被控端能开（开关可以点） */
     val usable get() = this != UNAVAILABLE && this != NOT_ALLOWED

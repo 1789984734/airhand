@@ -85,10 +85,12 @@ impl Place {
             // 麦克风、防窥模式、手柄的状态很少变，跟在 Hello 后面按顺序发
             | HostMsg::Mic { .. }
             | HostMsg::Camera { .. }
+            | HostMsg::Annotation { .. }
             | HostMsg::HostMute { .. }
             | HostMsg::ViewOnly { .. }
+            | HostMsg::VirtualDisplay(_)
             | HostMsg::Privacy { .. }
-            | HostMsg::PrivacyHold { .. }
+            | HostMsg::Extension { .. }
             | HostMsg::Applications { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Files(_)

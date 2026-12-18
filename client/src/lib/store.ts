@@ -1,25 +1,10 @@
 // 全局状态：标签（主页 / 多屏总览 / 会话）、设置页、我的设备、本机（被控端）、服务器状态等。
-// 桌面版的"我的设备"、软件光标和播放声音偏好保存在 config.toml 里（见 actions.ts 的 saveDevices、api.saveSoftwareCursor）；
-// 画面增强、本地光标、滚屏方式、悬浮条位置以及新连接默认的防窥模式、剪贴板同步是这台电脑自己的偏好，和对方无关：
-// 桌面版记在 config.toml 里（控制台的 WebView 不保存网页数据，见 api.consolePrefs），网页版记在浏览器的 localStorage 里；
-// 其余只在控制台打开期间有效。
+// 桌面版的"我的设备"、软件光标和播放声音偏好保存在 config.toml 里；画面增强、本地光标、滚屏方式、悬浮条位置是这台电脑自己显示的偏好，
+// 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import {
-  api,
-  type AppInfo,
-  type Codec,
-  type ConsolePrefs,
-  type HostState,
-  type Problem,
-  type QualitySettings,
-  type Relay,
-  type RoutePolicy,
-  type SavedDevice,
-  type ServerConfig,
-  type ServerState,
-  type SessionLink,
-  type UpdateStatus,
-} from "./api";
+import { api } from "./api";
+import type { AppInfo, Codec, HostState, Problem, QualitySettings, Relay, RoutePolicy, SavedDevice, ServerConfig, ServerState, SessionLink, UpdateStatus } from "./api";
+import type { ExtensionChoice, ResolutionDraft } from "./connection-form";
 import { fmtCode, sameDevice } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
@@ -48,6 +33,8 @@ export interface Draft {
   pairing: string;
   /** 当前选择的连接方式。 */
   mode: DesktopMode | "terminal";
+  resolution: ResolutionDraft;
+  resolutionError: boolean;
   busy: boolean;
   /** 保存类型而不是文字：切换语言后错误提示也跟着变 */
   error: Problem | null;
@@ -60,10 +47,11 @@ export interface Recent {
   name: string;
   settings: QualitySettings | null;
   mode: Draft["mode"];
+  extension?: ExtensionChoice;
 }
 
 const sessionMode = (s: Session): Draft["mode"] =>
-  s.kind === "terminal" ? "terminal" : s.initialMode;
+  s.kind === "terminal" ? "terminal" : s.mode;
 
 /**
  * 等用户确认的操作：关闭窗口会断开所有会话；更换控制码、忘掉配对过的设备、退出 Airhand 都收不回来
@@ -136,10 +124,6 @@ interface State {
   softwareCursor: boolean;
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
-  /** 新连接一开始要不要对方开防窥模式（只影响之后新建的会话，见 session.ts 的 privacyWanted） */
-  privacy: boolean;
-  /** 新连接一开始同步不同步剪贴板（只影响之后新建的会话，见 session.ts 的 clipboardSync） */
-  clipboardSync: boolean;
 }
 
 const MAX_RECENT = 8;
@@ -148,8 +132,6 @@ const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SOFTWARE_CURSOR_KEY = "airhand.softwareCursor";
 const PLAY_REMOTE_SOUND_KEY = "airhand.playRemoteSound";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
-const PRIVACY_KEY = "airhand.privacy";
-const CLIPBOARD_KEY = "airhand.clipboardSync";
 const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
 const ROUTE_KEY = "airhand.route";
 
@@ -159,6 +141,35 @@ function loadRoute(): RoutePolicy {
     return v === "preferDirect" || v === "relayOnly" ? v : "auto";
   } catch {
     return "auto";
+  }
+}
+
+/** 没设置过或无法读取时，仍然从顶部唤出。 */
+function loadToolbarEdge(): ToolbarEdge {
+  try {
+    const v = globalThis.localStorage?.getItem(TOOLBAR_EDGE_KEY);
+    return TOOLBAR_EDGES.find((edge) => edge === v) ?? "top";
+  } catch {
+    return "top";
+  }
+}
+
+/** 上次选的画面增强（读不到就是关） */
+export function loadEnhance(): EnhanceLevel {
+  try {
+    const v = globalThis.localStorage?.getItem(ENHANCE_KEY);
+    return ENHANCE_LEVELS.find((l) => l === v) ?? "off";
+  } catch {
+    return "off";
+  }
+}
+
+/** 本地光标的设置（读不到就是打开） */
+export function loadLocalCursor(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(LOCAL_CURSOR_KEY) !== "0";
+  } catch {
+    return true;
   }
 }
 
@@ -174,8 +185,18 @@ function loadToggle(key: string, saved: boolean | undefined, fallback: boolean):
   }
 }
 
-/** 选路偏好只在控制台打开期间记在浏览器的 localStorage 里（不在 config.toml 里） */
-function saveLocal(key: string, value: string): boolean {
+/** 滚屏方式的设置（读不到就是自动滚动） */
+export function loadScrollStyle(): ScrollStyle {
+  try {
+    const v = globalThis.localStorage?.getItem(SCROLL_STYLE_KEY);
+    return SCROLL_STYLES.find((m) => m === v) ?? "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+/** 记下这台电脑的偏好 */
+function saveLocal(key: string, value: string) {
   try {
     globalThis.localStorage.setItem(key, value);
     return true;
@@ -185,74 +206,16 @@ function saveLocal(key: string, value: string): boolean {
   }
 }
 
-/** 网页版：上次选的显示偏好（读不到、或者存的不是认识的取值，就是默认的） */
-function loadLocalPrefs(): ConsolePrefs {
-  const get = (key: string) => {
-    try {
-      return globalThis.localStorage?.getItem(key) ?? null;
-    } catch {
-      // 浏览器不让用存储：当作没存过
-      return null;
-    }
-  };
-  const enhance = get(ENHANCE_KEY);
-  const scrollStyle = get(SCROLL_STYLE_KEY);
-  return {
-    enhance: ENHANCE_LEVELS.find((l) => l === enhance) ?? "off",
-    localCursor: get(LOCAL_CURSOR_KEY) !== "0",
-    scrollStyle: SCROLL_STYLES.find((m) => m === scrollStyle) ?? "auto",
-    privacyDefault: get(PRIVACY_KEY) === "1",
-    clipboardSync: get(CLIPBOARD_KEY) !== "0",
-    toolbarEdge: TOOLBAR_EDGES.find((edge) => edge === get(TOOLBAR_EDGE_KEY)) ?? "top",
-  };
-}
-
-/** 状态里的显示偏好 */
-function prefsOf(s: State): ConsolePrefs {
-  return {
-    enhance: s.enhance,
-    localCursor: s.localCursor,
-    scrollStyle: s.scrollStyle,
-    privacyDefault: s.privacy,
-    clipboardSync: s.clipboardSync,
-    toolbarEdge: s.toolbarEdge,
-  };
-}
-
-/**
- * 记下显示偏好（`patch`：这次改了哪一项，其余按现在的）。桌面版写进 config.toml（控制台的 WebView 不保存网页数据，
- * 见 api.consolePrefs），网页版写进 localStorage
- */
-function savePrefs(patch: Partial<ConsolePrefs>) {
-  const prefs = { ...prefsOf(state), ...patch };
-  if (api.consolePrefs) {
-    void api.consolePrefs.save(prefs).catch(() => {
-      // 存不了：只在这次有效
-    });
-    return;
-  }
-  try {
-    globalThis.localStorage?.setItem(ENHANCE_KEY, prefs.enhance);
-    globalThis.localStorage?.setItem(LOCAL_CURSOR_KEY, prefs.localCursor ? "1" : "0");
-    globalThis.localStorage?.setItem(SCROLL_STYLE_KEY, prefs.scrollStyle);
-    globalThis.localStorage?.setItem(PRIVACY_KEY, prefs.privacyDefault ? "1" : "0");
-    globalThis.localStorage?.setItem(CLIPBOARD_KEY, prefs.clipboardSync ? "1" : "0");
-    globalThis.localStorage?.setItem(TOOLBAR_EDGE_KEY, prefs.toolbarEdge);
-  } catch {
-    // 存不了（例如浏览器禁用了存储）：只在这次有效
-  }
-}
-
 export const emptyDraft = (): Draft => ({
   code: "",
   preset: DEFAULT_PRESET,
   pairing: "",
   mode: "desktop",
+  resolution: { local: true, width: "", height: "" },
+  resolutionError: false,
   busy: false,
   error: null,
 });
-
-const initial = loadLocalPrefs();
 
 let state: State = {
   sessions: [],
@@ -275,17 +238,14 @@ let state: State = {
   update: null,
   decoders: ["h264"],
   immersive: false,
-  // 桌面版：界面出来之前换成 config.toml 里的（见 main.tsx、setPrefs）
-  enhance: initial.enhance,
-  localCursor: initial.localCursor,
-  scrollStyle: initial.scrollStyle,
-  privacy: initial.privacyDefault,
-  clipboardSync: initial.clipboardSync,
-  toolbarEdge: initial.toolbarEdge,
+  toolbarEdge: loadToolbarEdge(),
   route: loadRoute(),
   playRemoteSound: loadToggle(PLAY_REMOTE_SOUND_KEY, injected.__AIRHAND_PLAY_REMOTE_SOUND__, true),
   soundSaveFailed: false,
+  enhance: loadEnhance(),
+  localCursor: loadLocalCursor(),
   softwareCursor: loadToggle(SOFTWARE_CURSOR_KEY, injected.__AIRHAND_SOFTWARE_CURSOR__, false),
+  scrollStyle: loadScrollStyle(),
 };
 
 const listeners = new Set<() => void>();
@@ -366,7 +326,7 @@ function activeLinks(servers: RelayState[], selected: string, sessions: Session[
 
 function selection(servers: RelayState[], selectedServer: string) {
   const draft = state.selectedServer && state.selectedServer !== selectedServer
-    ? { ...state.draft, code: "", pairing: "", error: null }
+    ? { ...state.draft, code: "", pairing: "", error: null, resolutionError: false }
     : state.draft;
   return { servers: activeLinks(servers, selectedServer, state.sessions), selectedServer, draft };
 }
@@ -443,21 +403,21 @@ export const store = {
   },
   setToolbarEdge: (toolbarEdge: ToolbarEdge) => {
     if (toolbarEdge === state.toolbarEdge) return;
+    saveLocal(TOOLBAR_EDGE_KEY, toolbarEdge);
     set({ toolbarEdge });
-    savePrefs({ toolbarEdge });
   },
   /** 画面增强：记下来，所有会话马上按它重画 */
   setEnhance: (enhance: EnhanceLevel) => {
     if (enhance === state.enhance) return;
+    saveLocal(ENHANCE_KEY, enhance);
     set({ enhance });
-    savePrefs({ enhance });
     for (const s of state.sessions.filter(isDesktop)) s.refreshLayout();
   },
   /** 画面里有光标时显不显示本机的光标：记下来，所有会话马上换指针 */
   setLocalCursor: (localCursor: boolean) => {
     if (localCursor === state.localCursor) return;
+    saveLocal(LOCAL_CURSOR_KEY, localCursor ? "1" : "0");
     set({ localCursor });
-    savePrefs({ localCursor });
     for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
   },
   setSoftwareCursor: (softwareCursor: boolean) => {
@@ -470,31 +430,9 @@ export const store = {
   /** 滚屏方式：记下来，下一次移动指针时生效 */
   setScrollStyle: (scrollStyle: ScrollStyle) => {
     if (scrollStyle === state.scrollStyle) return;
+    saveLocal(SCROLL_STYLE_KEY, scrollStyle);
     set({ scrollStyle });
-    savePrefs({ scrollStyle });
   },
-  /** 防窥模式的默认值：记下来，之后新建的会话一开始就要对方开着防窥 */
-  setPrivacy: (privacy: boolean) => {
-    if (privacy === state.privacy) return;
-    set({ privacy });
-    savePrefs({ privacyDefault: privacy });
-  },
-  /** 剪贴板同步的默认值：记下来，之后新建的会话一开始同步剪贴板 */
-  setClipboardSync: (clipboardSync: boolean) => {
-    if (clipboardSync === state.clipboardSync) return;
-    set({ clipboardSync });
-    savePrefs({ clipboardSync });
-  },
-  /** 读到的显示偏好（桌面版：config.toml 里的，见 api.consolePrefs）：只换状态，不回写 */
-  setPrefs: (prefs: ConsolePrefs) =>
-    set({
-      enhance: prefs.enhance,
-      localCursor: prefs.localCursor,
-      scrollStyle: prefs.scrollStyle,
-      privacy: prefs.privacyDefault,
-      clipboardSync: prefs.clipboardSync,
-      toolbarEdge: prefs.toolbarEdge,
-    }),
 
   // ── 标签 ──
 
@@ -524,7 +462,8 @@ export const store = {
     set({
       sessions: [...state.sessions, s],
       view: s.id,
-      draft: { ...emptyDraft(), preset: state.draft.preset, mode: isDesktop(s) && s.initialMode === "viewOnly" ? "viewOnly" : "desktop" },
+      draft: { ...emptyDraft(), preset: state.draft.preset, resolution: state.draft.resolution,
+        mode: isDesktop(s) && (s.initialMode === "viewOnly" || s.extension) ? s.initialMode : "desktop" },
       recent: state.recent.filter((r) => !sameDevice(r, s) || r.mode !== sessionMode(s)),
     }),
   /** 关闭会话标签（断开连接）。和浏览器一样，关掉当前标签后显示右边的，没有就显示左边的 */
@@ -537,7 +476,7 @@ export const store = {
     const settings = isDesktop(s) ? s.settings : null;
     const mode = sessionMode(s);
     const recent = [
-      { server: s.server, code: s.code, name: s.hostName, settings, mode },
+      { server: s.server, code: s.code, name: s.hostName, settings, mode, extension: isDesktop(s) ? s.extension : undefined },
       ...state.recent.filter((r) => !sameDevice(r, s) || r.mode !== mode),
     ].slice(0, MAX_RECENT);
     let { view } = state;

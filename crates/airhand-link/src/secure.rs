@@ -705,6 +705,7 @@ impl Initiator {
             Some(Refusal::ApplicationUnavailable) => {
                 return Err(Problem::ApplicationUnavailable.into());
             }
+            Some(Refusal::ExtensionUnavailable) => return Err(Problem::ExtensionUnavailable.into()),
             Some(r) => bail!("the host refused the connection ({r:?})"),
         }
         // 确认（见 airhand_proto::handshake 的"确认"）：被控端解开它才算本机进来了，重放的握手消息走不到这一步
@@ -762,6 +763,10 @@ pub trait Gate: Send + Sync + 'static {
     }
     /// 必须有独立窗口采集路径，不能退回显示器采集。
     fn application(&self) -> bool {
+        false
+    }
+    /// 只能由能创建独立虚拟显示器的被控端接受。
+    fn extension(&self) -> bool {
         false
     }
 }
@@ -951,6 +956,9 @@ where
         SessionMode::Application if locked || !p.gate.application() => {
             Some(Refusal::ApplicationUnavailable)
         }
+        SessionMode::Extension(size) if locked || !size.valid() || !p.gate.extension() => {
+            Some(Refusal::ExtensionUnavailable)
+        }
         _ => None,
     });
     let verdict = HostVerdict {
@@ -1021,6 +1029,7 @@ mod tests {
         failures: AtomicU32,
         known: Mutex<HashSet<PublicKey>>,
         terminal: std::sync::atomic::AtomicBool,
+        extension: std::sync::atomic::AtomicBool,
         view_only: tokio::sync::watch::Sender<bool>,
     }
 
@@ -1032,6 +1041,7 @@ mod tests {
                 failures: AtomicU32::new(0),
                 known: Mutex::default(),
                 terminal: Default::default(),
+                extension: Default::default(),
                 view_only: tokio::sync::watch::Sender::new(false),
             }
         }
@@ -1057,6 +1067,9 @@ mod tests {
         }
         fn terminal(&self) -> bool {
             self.terminal.load(Ordering::Relaxed)
+        }
+        fn extension(&self) -> bool {
+            self.extension.load(Ordering::Relaxed)
         }
     }
 
@@ -1200,6 +1213,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn extension_requires_support_and_a_bounded_resolution() {
+        use airhand_proto::handshake::ExtensionResolution;
+        let gate = TestGate::new(Some("482913"));
+        let me = Identity::generate();
+        let extend = |width, height| ControllerIntro {
+            mode: SessionMode::Extension(ExtensionResolution { width, height }),
+            ..test_intro()
+        };
+        let intro = extend(1179, 2556);
+        let (c, h) = run_with(&gate, &me, None, Some("482913"), intro.clone()).await;
+        assert_eq!(problem(c), Problem::ExtensionUnavailable);
+        assert!(h.is_err());
+        gate.extension.store(true, Ordering::Relaxed);
+        for bad in [extend(0, 1080), extend(8192, 8192), extend(u32::MAX, 1080)] {
+            let (c, h) = run_with(&gate, &me, None, None, bad).await;
+            assert_eq!(problem(c), Problem::ExtensionUnavailable);
+            assert!(h.is_err());
+        }
+        let (c, h) = run_with(&gate, &me, None, None, intro.clone()).await;
+        assert!(c.is_ok());
+        assert_eq!(h.unwrap().intro, intro);
+    }
+
+    #[tokio::test]
     async fn device_actions_require_mutual_prior_pairing() {
         let gate = TestGate::new(Some("123456"));
         let me = Identity::generate();
@@ -1227,6 +1264,7 @@ mod tests {
         let me = Identity::generate();
         gate.view_only.send_replace(true);
         gate.terminal.store(true, Ordering::Relaxed);
+        gate.extension.store(true, Ordering::Relaxed);
         let (c, h) = run(&gate, &me, None, Some("123456")).await;
         assert!(c.is_ok());
         assert_eq!(h.unwrap().intro.mode, SessionMode::ViewOnly);
@@ -1234,6 +1272,13 @@ mod tests {
         for (mode, expected) in [
             (SessionMode::Terminal, Problem::TerminalUnavailable),
             (SessionMode::Application, Problem::ApplicationUnavailable),
+            (
+                SessionMode::Extension(handshake::ExtensionResolution {
+                    width: 1920,
+                    height: 1080,
+                }),
+                Problem::ExtensionUnavailable,
+            ),
         ] {
             let (c, h) = run_with(
                 &gate,

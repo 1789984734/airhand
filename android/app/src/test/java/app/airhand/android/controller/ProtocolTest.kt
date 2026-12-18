@@ -2,6 +2,8 @@ package app.airhand.android.controller
 
 import app.airhand.android.core.Codec
 import app.airhand.android.core.GamepadSupport
+import app.airhand.android.core.ExtensionState
+import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Quality
@@ -125,7 +127,9 @@ class ProtocolTest {
         assertSame(want["viewOnly"], Commands.viewOnly(3, true))
         assertSame(want["clipboard"], Commands.clipboard(3, "hi"))
         assertSame(want["privacy"], Commands.privacy(3, true))
-        assertSame(want["privacyHold"], Commands.privacyHold(3, true))
+        assertSame(want["extend"], Commands.extend(3, true))
+        assertSame(want["orientExtension"], Commands.orientExtension(3, false))
+        assertSame(want["virtualDisplay"], Commands.virtualDisplay(3, ExtensionResolution(1600, 2560, true), 150))
         assertSame(want["disconnect"], Commands.disconnect(3))
         // 远程终端（TerminalSession）
         assertSame(want["terminalOpen"], Commands.terminalOpen(3, 1, 120, 40, "0f".repeat(16) to 4096L))
@@ -143,9 +147,9 @@ class ProtocolTest {
         // Android 不用的：画面确认走 Native.ctlAck，剪贴板由自己同步，还不能把手机的麦克风交给对方，
         // 只看对方的一个显示器（同时看几个是 view），手机的剪贴板换成文字时不用撤回分享的文件（分享不是复制）
         assertEquals(
-            setOf("ack", "application", "camera", "clipboardSync", "clipboardCleared", "mic", "view"),
+            setOf("ack", "annotate", "application", "camera", "clipboardSync", "clipboardCleared", "mic", "view"),
             want.keys - setOf(
-                "input", "settings", "keyframe", "display", "audio", "hostMute", "viewOnly", "clipboard", "privacy", "privacyHold", "disconnect",
+                "input", "settings", "keyframe", "display", "audio", "hostMute", "viewOnly", "clipboard", "privacy", "extend", "orientExtension", "virtualDisplay", "disconnect",
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",
             ),
         )
@@ -222,19 +226,58 @@ class ProtocolTest {
         assertEquals(emptyList<String>(), TerminalSession.chunks("", 10))
     }
 
+    @Test
+    fun extensionConnectOption() {
+        val q = Quality(30, 4000, 1080, true, Codec.H264)
+        val size = ExtensionResolution(1080, 2400)
+        assertTrue(size.valid)
+        assertFalse(ExtensionResolution(0, 1080).valid)
+        assertFalse(ExtensionResolution(8000, 8000).valid)
+        assertFalse(Commands.connect("123456", null, q).has("extension"))
+        val ext = Commands.connect("123456", null, q, extension = size).getJSONObject("extension")
+        assertEquals(1080, ext.getInt("width"))
+        assertEquals(2400, ext.getInt("height"))
+    }
+
+    @Test
+    fun extensionPresetsUseBothOrientationsAndKeepAspectRatio() {
+        val phone = ExtensionResolution(1080, 2400)
+        val wide = ExtensionResolution(2400, 1080)
+        assertEquals(wide.presets(), phone.presets())
+        assertEquals(listOf(wide, phone), phone.presets().take(2))
+        assertEquals(8, phone.presets().size)
+        for (size in phone.presets()) {
+            assertTrue(size.valid)
+            assertEquals(maxOf(size.width, size.height) * 9, minOf(size.width, size.height) * 20)
+        }
+        assertEquals(wide.copy(follow = true), phone.oriented(true, follow = true))
+        assertEquals(phone, phone.oriented(false))
+        assertEquals(1, ExtensionResolution(400, 400).presets().size)
+        assertTrue(ExtensionResolution(0, 0).presets().isEmpty())
+    }
+
+    @Test
+    fun extensionStatesMatchRust() {
+        assertEquals(listOf("unavailable", "off", "starting", "on", "privacy", "failed"), ExtensionState.entries.map { it.wire })
+        assertEquals(ExtensionState.UNAVAILABLE, ExtensionState.fromWire("somethingNew"))
+        assertEquals(listOf(ExtensionState.STARTING, ExtensionState.ON), ExtensionState.entries.filter { it.active })
+        assertFalse(ExtensionState.PRIVACY.usable)
+        assertTrue(ExtensionState.FAILED.usable)
+    }
+
     /** 会话事件 `privacy` 的状态（Rust 的 `PrivacyState`，camelCase）；不认识的当作开不了 */
     @Test
     fun privacyStatesMatchRust() {
         assertEquals(
-            listOf("unavailable", "notAllowed", "off", "starting", "on", "failed"),
+            listOf("unavailable", "notAllowed", "off", "starting", "on", "failed", "screenOnly"),
             PrivacyState.entries.map { it.wire },
         )
         for (s in PrivacyState.entries) assertEquals(s, PrivacyState.fromWire(s.wire))
         assertEquals(PrivacyState.UNAVAILABLE, PrivacyState.fromWire("somethingNew"))
         assertEquals(PrivacyState.UNAVAILABLE, PrivacyState.fromWire(null))
-        assertEquals(listOf(PrivacyState.STARTING, PrivacyState.ON), PrivacyState.entries.filter { it.active })
+        assertEquals(listOf(PrivacyState.STARTING, PrivacyState.ON, PrivacyState.SCREEN_ONLY), PrivacyState.entries.filter { it.active })
         assertEquals(
-            listOf(PrivacyState.OFF, PrivacyState.STARTING, PrivacyState.ON, PrivacyState.FAILED),
+            listOf(PrivacyState.OFF, PrivacyState.STARTING, PrivacyState.ON, PrivacyState.FAILED, PrivacyState.SCREEN_ONLY),
             PrivacyState.entries.filter { it.usable },
         )
     }

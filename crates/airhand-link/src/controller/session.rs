@@ -19,8 +19,8 @@ use crate::transport::write_lane;
 use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{
     AppWindow, ApplicationState, ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer,
-    DisplayInfo, GamepadSupport, HostMsg, MAX_GAMEPADS, MicState, Notice, Platform, PrivacyState,
-    REPORT_EVERY, SystemAction, VideoReport,
+    DisplayInfo, ExtensionState, GamepadSupport, HostMsg, MAX_GAMEPADS, MicState, Notice, Platform,
+    PrivacyState, REPORT_EVERY, SystemAction, VideoReport, VirtualDisplayStatus,
 };
 use airhand_proto::terminal::{TermError, TermEvent};
 use airhand_proto::{MAX_STREAMS, datagram};
@@ -329,19 +329,27 @@ pub enum SessionEvent {
         state: PrivacyState,
         detail: Option<String>,
     },
-    /// 被控端挂着机没有（见 [`super`] 的"防窥模式"）：远程控制结束后防窥一直开着。会话开始时一次，之后有变化再来。
-    /// 被控端不支持（版本旧）时不会有
-    PrivacyHold {
-        on: bool,
-    },
     /// 本会话请求静音被控端的状态；不支持时不发
     HostMute {
         on: bool,
         failed: bool,
     },
+    Annotation {
+        generation: u32,
+    },
     ViewOnly {
         on: bool,
         locked: bool,
+    },
+    VirtualDisplay {
+        status: Option<VirtualDisplayStatus>,
+    },
+    /// 被控端是否支持无线扩展屏、本会话是否正在使用它
+    Extension {
+        state: ExtensionState,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        landscape: Option<bool>,
+        shared: bool,
     },
     Applications {
         state: ApplicationState,
@@ -982,6 +990,15 @@ pub(super) async fn run(
                 HostMsg::HostMute { on, failed } => {
                     let _ = out.event(SessionEvent::HostMute { on, failed });
                 }
+                HostMsg::Annotation { generation } => {
+                    if !control_tx.view_only() {
+                        let _ = out.event(SessionEvent::Annotation { generation });
+                    }
+                }
+                HostMsg::VirtualDisplay(status) => {
+                    let status = status.filter(|s| s.state.is_known() && s.settings.valid());
+                    let _ = out.event(SessionEvent::VirtualDisplay { status });
+                }
                 HostMsg::Privacy { state, detail } => {
                     // 对方版本新增的状态：不知道是什么意思，当作开不了（界面显示开关，但不能打开）
                     let state = if state.is_known() {
@@ -991,8 +1008,21 @@ pub(super) async fn run(
                     };
                     let _ = out.event(SessionEvent::Privacy { state, detail });
                 }
-                HostMsg::PrivacyHold { on } => {
-                    let _ = out.event(SessionEvent::PrivacyHold { on });
+                HostMsg::Extension {
+                    state,
+                    landscape,
+                    shared,
+                } => {
+                    let state = if state.is_known() {
+                        state
+                    } else {
+                        ExtensionState::Unavailable
+                    };
+                    let _ = out.event(SessionEvent::Extension {
+                        state,
+                        landscape,
+                        shared,
+                    });
                 }
                 HostMsg::Gamepad { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不发手柄的输入）
@@ -1510,6 +1540,15 @@ mod tests {
             })
             .unwrap(),
             json!({ "type": "terminalFailed", "term": 2, "error": "noUser", "detail": null })
+        );
+        assert_eq!(
+            serde_json::to_value(SessionEvent::Extension {
+                state: ExtensionState::Starting,
+                landscape: Some(false),
+                shared: false,
+            })
+            .unwrap(),
+            json!({"type": "extension", "state": "starting", "landscape": false, "shared": false})
         );
         assert_eq!(
             serde_json::to_value(SessionEvent::HostMute {

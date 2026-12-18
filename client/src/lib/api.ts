@@ -14,12 +14,9 @@ import { isTauri } from "@tauri-apps/api/core";
 import { tauriBackend } from "./backend/tauri";
 import { webBackend } from "./backend/web";
 import type { MediaView, ViewOutput } from "./console";
-import type { EnhanceLevel } from "./enhance";
 import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
-import type { ScrollStyle } from "./scroll-style";
 import type { ThemePref } from "./theme";
-import type { ToolbarEdge } from "./toolbar";
 import type { VisibilityWindow } from "./visibility";
 import type { Wallpaper } from "./wallpaper";
 
@@ -126,6 +123,7 @@ export type Problem =
   /** 要开远程终端，对方不提供（手机，或者对方关掉了"允许远程终端"）：不自动重连 */
   | { kind: "terminalUnavailable" }
   | { kind: "applicationUnavailable" }
+  | { kind: "extensionUnavailable" }
   // 会话
   | { kind: "hostEnded" }
   | { kind: "hostUnresponsive" }
@@ -206,8 +204,12 @@ export interface HostController {
   /** 开的是远程终端（不看画面） */
   terminal: boolean;
   application: boolean;
+  extension?: boolean;
   viewOnly: boolean;
 }
+
+export type PrivacyPolicy = "disabled" | "manual" | "automatic";
+export type PrivacyChange = { policy: PrivacyPolicy } | { saver: boolean } | { saverUsb: boolean } | { image: string | null };
 
 export interface LocalTerminal {
   number: number;
@@ -246,7 +248,21 @@ export interface HostState {
   remoteTerminal: boolean | null;
   /** 本机强制仅观看；旧版服务未提供此设置。 */
   viewOnly: boolean | null;
+  waylandMode?: "portal" | "remember" | "wlr" | null;
   terminals: LocalTerminal[];
+  /** Windows 被控端是否接入虚拟 USB 键鼠。旧版服务没有此设置。 */
+  usbKeyboardMouse: boolean | null;
+  /** Windows 装了虚拟显示器时："" 自动选，"default" 由驱动选，其他值是显卡的 DXGI 名称 */
+  virtualDisplayGpu: string | null;
+  /** Windows、macOS：旧版服务没有 policy；只有支持隐私屏保的 Windows 可以选择防窥方式。 */
+  privacySettings: {
+    policy: PrivacyPolicy | null;
+    saver: boolean | null;
+    saverUsb: boolean | null;
+    image: boolean;
+    revision: number;
+    failed: boolean;
+  } | null;
   /** macOS：不自动睡眠 */
   preventSleep: boolean | null;
   /** macOS：远程控制时暂停隔空投送。problem：打开着却没做成（组件不见了 / 要更新 / 没能暂停） */
@@ -270,7 +286,11 @@ export type HostAction =
   | { cmd: "setLockOnEnd"; on: boolean }
   | { cmd: "setRemoteTerminal"; on: boolean }
   | { cmd: "setViewOnly"; on: boolean }
+  | { cmd: "setWaylandMode"; mode: NonNullable<HostState["waylandMode"]> }
   | { cmd: "endTerminal"; number: number }
+  | { cmd: "setUsbKeyboardMouse"; on: boolean }
+  | { cmd: "setVirtualDisplayGpu"; gpu: string }
+  | { cmd: "setPrivacySettings"; change: PrivacyChange }
   | { cmd: "setPreventSleep"; on: boolean }
   | { cmd: "setAutostart"; on: boolean }
   | { cmd: "refreshAutostart" }
@@ -285,6 +305,7 @@ export type HostAction =
 export interface LocalHost {
   state(): Promise<HostState>;
   readTerminal(number: number, offset: number): Promise<TerminalChunk | null>;
+  virtualDisplayGpus(): Promise<string[]>;
   /** 变了（包括在托盘菜单里操作的）。返回取消订阅的函数 */
   onChanged(cb: (s: HostState) => void): () => void;
   run(action: HostAction): Promise<void>;
@@ -372,8 +393,12 @@ export interface SavedDevice {
   mouse?: MouseMode | null;
   /** 操作这台 Mac 时互换物理 Ctrl 和 Command 键，默认关闭 */
   swapCtrlCommand?: boolean;
-  /** 新建普通控制会话时请求防窥；未设置时继承全局默认值。 */
-  autoPrivacy?: boolean | null;
+  /** 新建远程桌面时请求防窥。实际状态、是否允许和防窥方式仍由对方决定。 */
+  autoPrivacy?: boolean;
+  /** 远程桌面的本地显示方式。默认适应窗口不记，原始大小是 100%。 */
+  viewStyle?: { mode: "localFit" } | { mode: "native"; percent: number } | null;
+  /** 用户在普通桌面应用的虚拟屏设置，不是 Windows 读回的实际值。 */
+  virtualDisplay?: VirtualDisplaySettings | null;
   /** 对方的端到端加密公钥（64 位十六进制，第一次连上时记下）：之后只认它 */
   hostKey: string | null;
 }
@@ -394,6 +419,20 @@ export interface SessionInfo {
   hostKey: string;
   /** 安全码：对方托盘里显示的是同一个 */
   safety: string;
+}
+
+export interface ExtensionResolution { width: number; height: number }
+
+export interface VirtualDisplaySettings extends ExtensionResolution {
+  /** 0 = match host, 1 = Windows recommended, otherwise a percentage. */
+  scale: number;
+  follow: boolean;
+}
+
+export interface VirtualDisplayStatus extends ExtensionResolution {
+  settings: VirtualDisplaySettings;
+  state: "prepared" | "applying" | "ready" | "deferred" | "failed" | "scaleFailed" | "shared";
+  scale: number;
 }
 
 export type RoutePolicy = "auto" | "preferDirect" | "relayOnly";
@@ -436,6 +475,8 @@ export interface ConnectOptions {
   application?: boolean;
   /** 以仅观看开始，可在支持切换的会话中更改。 */
   viewOnly?: boolean;
+  /** 独立扩展屏：目标屏幕像素数，不是视频画质上限。 */
+  extension?: ExtensionResolution;
 }
 
 export interface AvailableTerminal {
@@ -502,11 +543,12 @@ export type MicState =
   | "noDriver";
 
 /**
- * 被控端的防窥模式（airhand_proto::session::PrivacyState）：unavailable = 对方没装虚拟显示器驱动（或不是为所有用户安装的），
- * Mac 没有允许辅助功能，notAllowed = 对方的设置不允许，starting = 正在打开（Windows 换成虚拟显示器），
- * failed = 刚才没能打开（已恢复原样）。
+ * 被控端的防窥模式（airhand_proto::session::PrivacyState）：unavailable = 对方的防窥方式不可用，
+ * notAllowed = 对方的设置不允许，starting = 正在打开或等待普通桌面恢复，
+ * screenOnly = 仅遮住桌面、本机键鼠仍可用，failed = 刚才没能打开（已恢复原样）。
  */
-export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed";
+export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed" | "screenOnly";
+export type ExtensionState = "unavailable" | "off" | "starting" | "on" | "privacy" | "failed";
 
 /**
  * 被控端能不能接本机的手柄（airhand_proto::session::GamepadSupport）：unsupported = 那个平台不支持（macOS），
@@ -529,6 +571,11 @@ export type SystemAction =
   | "volumeDown";
 
 export type CameraState = "unsupported" | "available" | "ready" | "streaming" | "busy" | "noDriver" | "noPermission" | "failed";
+/** 一笔是一条完整的折线。坐标相对单块显示器，两个轴分别为 0..65535。 */
+export type Annotation =
+  | { type: "stroke"; display: number; color: number; width: number; points: [number, number][] }
+  | { type: "undo" | "clear" };
+
 export type SessionEvent =
   | {
       type: "hello";
@@ -576,11 +623,12 @@ export type SessionEvent =
   | { type: "mic"; state: MicState; detail: string | null }
   | { type: "camera"; generation: number; state: CameraState }
   | { type: "hostMute"; on: boolean; failed: boolean }
+  | { type: "annotation"; generation: number }
   | { type: "viewOnly"; on: boolean; locked: boolean }
+  | { type: "virtualDisplay"; status: VirtualDisplayStatus | null }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
   | { type: "privacy"; state: PrivacyState; detail: string | null }
-  /** 被控端挂机开着没有（远程控制结束后防窥一直开着、不锁屏）：会话开始时一次，之后有变化再来；对方的版本旧时没有 */
-  | { type: "privacyHold"; on: boolean }
+  | { type: "extension"; state: ExtensionState; landscape?: boolean; shared?: boolean }
   /** 被控端能不能接本机的手柄：会话开始时一次，之后有变化再来；对方不能接（手机、版本旧）时没有。detail：出错时的技术信息 */
   | { type: "gamepad"; state: GamepadSupport; detail: string | null }
   /** 游戏让第 pad 个手柄震动：大马达、小马达 0-255，照着震到下一次；都是 0 是停下 */
@@ -654,14 +702,16 @@ export type Command =
   /** 开启 / 关闭被控端的声音 */
   | { cmd: "audio"; sid: number; enabled: boolean }
   | { cmd: "hostMute"; sid: number; on: boolean }
+  | { cmd: "annotate"; sid: number; generation: number; action: Annotation }
   | { cmd: "viewOnly"; sid: number; on: boolean }
+  | { cmd: "orientExtension"; sid: number; landscape: boolean }
+  | { cmd: "virtualDisplay"; sid: number; settings: VirtualDisplaySettings }
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */
   | { cmd: "mic"; sid: number; enabled: boolean }
   | { cmd: "camera"; sid: number; generation: number }
-  /** 打开 / 关闭被控端的防窥模式（对方的显示器黑屏） */
+  /** 打开 / 关闭被控端的防窥模式，实际保护范围由对方的 privacy 状态说明 */
   | { cmd: "privacy"; sid: number; on: boolean }
-  /** 打开 / 关闭被控端的挂机（远程控制结束后防窥一直开着、不锁屏；对方要支持） */
-  | { cmd: "privacyHold"; sid: number; on: boolean }
+  | { cmd: "extend"; sid: number; on: boolean }
   /** 把这里复制的文本发给被控端（网页版：浏览器自己读剪贴板） */
   | { cmd: "clipboard"; sid: number; text: string }
   /** 打开 / 关闭剪贴板同步 */
@@ -689,23 +739,6 @@ export interface PopoutFrames {
   /** 把窗口拿到前面（最小化了的先还原） */
   focus(label: string): Promise<void>;
   close(label: string): Promise<void>;
-}
-
-/**
- * 控制台自己的显示偏好（这台电脑怎么显示，和对方无关，见 store.ts）。
- * 桌面版记在 config.toml（控制台的 WebView 不保存网页数据，localStorage 存不住；见 src-tauri/src/config.rs 的
- * ConsolePrefs），网页版记在浏览器的 localStorage
- */
-export interface ConsolePrefs {
-  enhance: EnhanceLevel;
-  localCursor: boolean;
-  scrollStyle: ScrollStyle;
-  /** 新连接一开始要不要对方开防窥模式 */
-  privacyDefault: boolean;
-  /** 新连接一开始同不同步剪贴板 */
-  clipboardSync: boolean;
-  /** 全屏时悬浮条从哪条屏幕边缘唤出 */
-  toolbarEdge: ToolbarEdge;
 }
 
 export type AppWindowAction =
@@ -753,11 +786,6 @@ export interface Backend {
   setLanguage(lang: Lang): Promise<void>;
   /** 记下选的外观（桌面版：config.toml，窗口本身也跟着换；网页版：localStorage）。界面由 theme.ts 切换 */
   setTheme(theme: ThemePref): Promise<void>;
-  /** 控制台自己的显示偏好（只有桌面版：config.toml；网页版用 localStorage，见 store.ts） */
-  readonly consolePrefs?: {
-    load(): Promise<ConsolePrefs>;
-    save(prefs: ConsolePrefs): Promise<void>;
-  };
   /** 主页背景只保存在当前设备（桌面版按登录用户，网页版按浏览器）。 */
   loadWallpaper(): Promise<Wallpaper>;
   saveWallpaper(value: Wallpaper): Promise<void>;
@@ -817,6 +845,9 @@ export interface Backend {
 export interface WindowFrame {
   /** 不传 label 是控制台，传了是对应的弹出窗口。 */
   visibilityWindow(label?: string): Promise<VisibilityWindow | null>;
+  /** 当前窗口所在显示器的物理像素，不受 WebView 缩放影响。 */
+  monitorSize(): Promise<ExtensionResolution | null>;
+  onMoved(cb: () => void): () => void;
   minimize(): Promise<void>;
   toggleMaximize(): Promise<void>;
   isMaximized(): Promise<boolean>;
