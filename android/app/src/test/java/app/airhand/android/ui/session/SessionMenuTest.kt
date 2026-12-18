@@ -16,12 +16,12 @@ class SessionMenuTest {
     }
 
     @Test
-    fun singleScreenOmitsTheDisplayPicker() {
-        val single = sessionPages(Mode.CONTROL, OsKind.MAC, displays = 1, gamepads = false)
-        assertEquals(listOf(SessionPage.VIDEO, SessionPage.AUDIO), single[SessionTab.MEDIA])
-        assertEquals(listOf(SessionPage.GAME), single[SessionTab.GAME])
-        val multi = sessionPages(Mode.CONTROL, OsKind.MAC, displays = 2, gamepads = false)
-        assertEquals(listOf(SessionPage.VIDEO, SessionPage.AUDIO, SessionPage.DISPLAYS), multi[SessionTab.MEDIA])
+    fun extendDisplayAndSingleScreenOmitTheDisplayPicker() {
+        for ((mode, count) in listOf(Mode.CONTROL to 1, Mode.EXTENSION to 2)) {
+            val tabs = sessionPages(mode, OsKind.MAC, count, gamepads = false)
+            assertEquals(listOf(SessionPage.VIDEO, SessionPage.AUDIO), tabs[SessionTab.MEDIA])
+            assertEquals(listOf(SessionPage.GAME), tabs[SessionTab.GAME])
+        }
     }
 
     @Test

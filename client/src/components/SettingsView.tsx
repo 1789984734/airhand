@@ -1,33 +1,39 @@
 // 设置：齿轮按钮打开，占满窗口（不是弹出层），左边是各部分，右边是内容。Esc 或"返回"回到原来的页面。
 //
-// * 通用：外观（跟随系统 / 浅色 / 深色）、全屏悬浮条位置、语言、新连接的默认（声音、防窥模式、剪贴板同步）、本机名称；
+// * 通用：外观、全屏悬浮条位置、连接时播放远程声音、语言、本机名称；
 // * 本机（桌面版）：被控端的选项（开机自动启动、结束远程后锁屏、允许远程终端……）、控制码和配对码的更换、忘掉配对过的设备。
 //   以前这些都在托盘菜单里；
 // * 服务器：连接状态、地址和证书指纹（桌面版可以改）；
 // * 更新（桌面版，有更新源的构建才有）；
 // * 关于：版本、配置文件、快捷键、卸载（macOS）、退出 Airhand。
-import { useEffect, useId, useState, type ReactNode } from "react";
-import { api, toProblem, type HostState, type Problem, type Relay, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { api, toProblem, type HostState, type PrivacyChange, type Problem, type Relay, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
 import { hostAction, trackAppearanceSave } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang, type MsgKey } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
+import { localImage } from "../lib/local-image";
 import { OS } from "../lib/platform";
 import { normalizeFingerprint, validServer } from "../lib/server-config";
 import { serverStatus, store, useStore, type SettingsSection } from "../lib/store";
 import { THEMES, setThemePref, useResolvedTheme, useThemePref, type ThemePref } from "../lib/theme";
 import {
   IconArrowLeft,
+  IconBolt,
   IconCheck,
   IconContrast,
   IconCopy,
+  IconCpu,
   IconDownload,
+  IconImage,
   IconInfo,
   IconLogOut,
   IconMonitor,
   IconMoon,
+  IconPointer,
   IconRefresh,
   IconServer,
   IconSettings,
+  IconShieldOff,
   IconSun,
   IconTrash,
   IconWarn,
@@ -37,7 +43,7 @@ import { PairingCode } from "./PairingCode";
 import { ToolbarPositionPicker } from "./SessionToolbar";
 import { RoutePreference } from "./Route";
 import { WallpaperPicker } from "./Wallpaper";
-import { useGlassNav } from "./LiquidGlass";
+import { GlassSelect, LiquidChoices, useGlassNav } from "./LiquidGlass";
 
 const SECTIONS: { id: SettingsSection; label: MsgKey; icon: typeof IconSettings }[] = [
   { id: "general", label: "settings.general", icon: IconSettings },
@@ -227,8 +233,6 @@ function CopyButton({ text }: { text: string }) {
 function GeneralPage() {
   const t = useT();
   const app = useStore((s) => s.app);
-  const privacy = useStore((s) => s.privacy);
-  const clipboardSync = useStore((s) => s.clipboardSync);
   const playRemoteSound = useStore((s) => s.playRemoteSound);
   const soundSaveFailed = useStore((s) => s.soundSaveFailed);
   const web = api.kind === "web";
@@ -250,18 +254,6 @@ function GeneralPage() {
           desc={soundSaveFailed ? <span role="alert">{t("settings.soundSaveFailed")}</span> : t("settings.playRemoteSoundHint")}
           checked={playRemoteSound}
           onChange={store.setPlayRemoteSound}
-        />
-        <ToggleRow
-          title={t("settings.privacyDefault")}
-          desc={t("settings.privacyDefaultHint")}
-          checked={privacy}
-          onChange={store.setPrivacy}
-        />
-        <ToggleRow
-          title={t("settings.clipboardDefault")}
-          desc={t("settings.clipboardDefaultHint")}
-          checked={clipboardSync}
-          onChange={store.setClipboardSync}
         />
         <Row title="Language / 语言">
           <LangSwitch />
@@ -285,11 +277,13 @@ function ThemePicker() {
   const resolved = useResolvedTheme();
   const [failed, setFailed] = useState<ThemePref | null>(null);
   const choose = (p: ThemePref, origin: HTMLElement) => {
+    // 保存不依赖下一帧的过渡动画：用户切换后可能马上关窗。
     trackAppearanceSave(api.setTheme(p).then(() => setFailed(null), () => setFailed(p)));
     const apply = () => setThemePref(p);
     if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return apply();
     const box = origin.getBoundingClientRect();
     document.documentElement.style.setProperty("--theme-origin", `${box.x + box.width / 2}px ${box.y + box.height / 2}px`);
+    // 快速连续切换会跳过上一次动画，此时 ready 会被拒绝。
     void document.startViewTransition(apply).ready.catch(() => {});
   };
   return (
@@ -364,6 +358,7 @@ function HostPage({ host }: { host: HostState }) {
   const t = useT();
   const awdl = host.pauseAwdl;
   const autostart = host.autostart;
+  const waylandHint = useId();
   const running = host.runtime === "running";
   // macOS 的登录项也能在系统设置里改。只在进入本页、切回本页时查，不在后台轮询。
   useEffect(() => {
@@ -405,7 +400,7 @@ function HostPage({ host }: { host: HostState }) {
         </Group>
       )}
 
-      {(host.viewOnly !== null || host.lockOnEnd !== null || host.remoteTerminal !== null || host.preventSleep !== null || awdl) && (
+      {(host.viewOnly != null || host.lockOnEnd !== null || host.remoteTerminal !== null || host.waylandMode || host.usbKeyboardMouse != null || host.virtualDisplayGpu != null || host.preventSleep !== null || awdl) && (
         <Group title={t("settings.remote")}>
           {host.viewOnly != null && <AccessToggle viewOnly={host.viewOnly} />}
           {host.lockOnEnd !== null && (
@@ -425,6 +420,33 @@ function HostPage({ host }: { host: HostState }) {
               onChange={(on) => hostAction({ cmd: "setRemoteTerminal", on })}
             />
           )}
+          {host.waylandMode && (
+            <Row title={t("wayland.title")} desc={<span id={waylandHint}>{t("wayland.hint")}</span>} stack>
+              <div className="segmented wrap" role="group" aria-label={t("wayland.title")} aria-describedby={waylandHint}>
+                {(["portal", "remember", "wlr"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={host.waylandMode === mode ? "active" : ""}
+                    aria-pressed={host.waylandMode === mode}
+                    onClick={() => hostAction({ cmd: "setWaylandMode", mode })}
+                  >
+                    {t(`wayland.${mode}`)}
+                  </button>
+                ))}
+              </div>
+            </Row>
+          )}
+          {host.usbKeyboardMouse != null && (
+            <ToggleRow
+              title={t("usbKeyboardMouse.title")}
+              desc={t("usbKeyboardMouse.hint")}
+              checked={host.usbKeyboardMouse}
+              waitForHost
+              onChange={(on) => hostAction({ cmd: "setUsbKeyboardMouse", on })}
+            />
+          )}
+          {host.virtualDisplayGpu != null && <VirtualDisplayGpuRow value={host.virtualDisplayGpu} />}
           {host.preventSleep !== null && (
             <ToggleRow
               title={t("preventSleep.title")}
@@ -462,6 +484,13 @@ function HostPage({ host }: { host: HostState }) {
         </Group>
       )}
 
+      {host.privacySettings && (
+        <PrivacyGroup
+          value={host.privacySettings}
+          vdd={host.virtualDisplayGpu != null}
+        />
+      )}
+
       {running && (
         <Group title={t("settings.security")}>
           <Row title={t("host.code")} desc={t("security.codeHint")}>
@@ -493,6 +522,264 @@ function HostPage({ host }: { host: HostState }) {
         </Group>
       )}
     </>
+  );
+}
+
+/** WebView 在当前用户下解码、缩小并去掉元数据。只把 RGBA8 PNG 交给被控端，不传路径。 */
+async function privacyImage(file: File): Promise<string> {
+  const png = await localImage(file, "image/png");
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve((reader.result as string).split(",")[1]);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(png);
+  });
+}
+
+const PRIVACY_POLICIES = [
+  ["disabled", IconShieldOff], ["manual", IconPointer], ["automatic", IconBolt],
+] as const;
+
+function PrivacyGroup({ value, vdd }: {
+  value: NonNullable<HostState["privacySettings"]>;
+  vdd: boolean;
+}) {
+  const t = useT();
+  const id = useId();
+  const picker = useRef<HTMLInputElement>(null);
+  const [pending, setPending] = useState<number | null>(null);
+  const [reading, setReading] = useState(false);
+  const [message, setMessage] = useState<MsgKey | null>(null);
+  const busy = reading || pending !== null;
+  const showMethod = value.saver != null && value.policy !== "disabled";
+  useEffect(() => {
+    if (pending === null) return;
+    if (value.revision !== pending) {
+      setPending(null);
+      setMessage(value.failed ? "privacySettings.saveFailed" : "privacySettings.saved");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setPending(null);
+      setMessage("privacySettings.saveFailed");
+    }, 15000);
+    return () => clearTimeout(timer);
+  }, [pending, value.revision, value.failed]);
+  const save = (change: PrivacyChange) => {
+    setMessage(null);
+    setPending(value.revision);
+    void api.host!.run({ cmd: "setPrivacySettings", change }).catch(() => {
+      setPending(null);
+      setMessage("privacySettings.saveFailed");
+    });
+  };
+  const choose = async (file: File) => {
+    setReading(true);
+    setMessage(null);
+    try {
+      save({ image: await privacyImage(file) });
+    } catch {
+      setMessage("privacySettings.invalid");
+    } finally {
+      setReading(false);
+    }
+  };
+  if (value.policy == null && !showMethod) return null;
+  const status = busy ? t("privacySettings.saving") : message ? t(message) : showMethod && t("privacySettings.next");
+  return (
+    <Group title={t("privacy.toggle")} foot={status && <span role="status">{status}</span>}>
+      {value.policy != null && (
+        <div className="row stack privacy-options">
+          <div className="row-desc" id={`${id}-policy-hint`}>{t("privacySettings.policyHint")}</div>
+          <LiquidChoices count={PRIVACY_POLICIES.length} index={PRIVACY_POLICIES.findIndex(([policy]) => value.policy === policy)}
+            aria-label={t("privacy.toggle")} aria-describedby={`${id}-policy-hint`} aria-busy={busy}>
+            {PRIVACY_POLICIES.map(([policy, Icon]) => (
+              <label key={policy} htmlFor={`${id}-${policy}`}>
+                <input
+                  id={`${id}-${policy}`} type="radio" name="privacy_policy" value={policy}
+                  checked={value.policy === policy} aria-disabled={busy}
+                  aria-describedby={policy === value.policy && policy !== "disabled" ? `${id}-policy-detail` : undefined}
+                  onChange={() => { if (!busy) save({ policy }); }}
+                />
+                <span><Icon size={17} />{t(`privacySettings.${policy}`)}</span>
+              </label>
+            ))}
+          </LiquidChoices>
+          {value.policy !== "disabled" && (
+            <div className="row-desc" id={`${id}-policy-detail`}>{t(`privacySettings.${value.policy}Hint`)}</div>
+          )}
+        </div>
+      )}
+      {showMethod && (
+        <div className="row stack privacy-options">
+          <div className="row-title" id={`${id}-method`}>{t("privacySettings.title")}</div>
+          <LiquidChoices count={2} index={value.saver ? 0 : 1} aria-labelledby={`${id}-method`}
+            aria-describedby={`${id}-hint`} aria-busy={busy}>
+            {[true, false].map((saver) => (
+              <label key={String(saver)} htmlFor={`${id}-${saver}`}>
+                <input
+                  id={`${id}-${saver}`} type="radio" name="privacy_saver" value={String(saver)} checked={value.saver === saver}
+                  aria-disabled={busy} onChange={() => { if (!busy) save({ saver }); }}
+                />
+                <span>
+                  {saver ? <IconImage size={17} /> : <IconMonitor size={17} />}
+                  {t(saver ? "privacySettings.saver" : "privacySettings.isolate")}
+                </span>
+              </label>
+            ))}
+          </LiquidChoices>
+          <div className="row-desc" id={`${id}-hint`}>
+            {t(value.saver ? "privacySettings.saverHint" : vdd ? "privacySettings.isolateHint" : "privacySettings.noDriver")}
+          </div>
+        </div>
+      )}
+      {showMethod && value.saver && value.saverUsb != null && (
+        <div className="row">
+          <div className="row-text">
+            <label className="row-title" htmlFor={`${id}-saver-usb`}>{t("privacySettings.saverUsb")}</label>
+            <div className="row-desc" id={`${id}-usb-hint`}>
+              {t("privacySettings.saverUsbHint")}
+            </div>
+          </div>
+          <input
+            id={`${id}-saver-usb`} type="checkbox" name="privacy_saver_usb" className="switch" role="switch"
+            checked={value.saverUsb} aria-describedby={`${id}-usb-hint`}
+            aria-disabled={busy}
+            onChange={(e) => { if (!busy) save({ saverUsb: e.target.checked }); }}
+          />
+        </div>
+      )}
+      {showMethod && value.saver && (
+        <Row title={t(value.image ? "privacySettings.custom" : "privacySettings.black")}>
+          <input
+            ref={picker} hidden type="file" accept="image/png,image/jpeg,image/webp"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (file) void choose(file);
+            }}
+          />
+          <button type="button" className="ghost-btn small" disabled={busy} onClick={() => picker.current?.click()}>
+            <IconImage size={15} />{t("privacySettings.choose")}
+          </button>
+          {value.image && (
+            <button type="button" className="ghost-btn small" disabled={busy} onClick={() => save({ image: null })}>
+              {t("privacySettings.clear")}
+            </button>
+          )}
+        </Row>
+      )}
+    </Group>
+  );
+}
+
+/** 选项来自本机 DXGI，已保存的值以被控端回报的为准（为所有用户安装时由服务写配置）。 */
+function VirtualDisplayGpuRow({ value }: { value: string }) {
+  const t = useT();
+  const id = useId();
+  const [list, setList] = useState<string[] | "failed" | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+  const saving = useRef<string | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => {
+    if (list !== null) return;
+    let current = true;
+    void api.host!.virtualDisplayGpus().then(
+      (names) => {
+        if (current) setList(names);
+      },
+      () => {
+        if (current) setList("failed");
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [list]);
+
+  // 方向键连续选择时不禁用下拉框（会丢焦点）。上次保存确认后只发最后一次选择。
+  useEffect(() => {
+    if (pending === null) return;
+    if (saving.current === value) saving.current = null;
+    if (saving.current === null) {
+      if (pending === value) {
+        setPending(null);
+        return;
+      }
+      saving.current = pending;
+      hostAction({ cmd: "setVirtualDisplayGpu", gpu: pending });
+    }
+    const timer = window.setTimeout(() => {
+      saving.current = null;
+      setPending(null);
+      setSaveFailed(true);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [pending, value]);
+
+  // 手写配置可能大小写不同；显卡拔掉时也保留原选择，不能误显示为“自动”。
+  const names = Array.isArray(list) ? list : [];
+  const selected = pending ?? value;
+  const key = selected.trim().toLowerCase();
+  const match = ["", "default", ...names].find((name) => name.trim().toLowerCase() === key);
+  let warning: MsgKey | null = null;
+  if (saveFailed) warning = "displayGpu.saveFailed";
+  else if (list === "failed") warning = "displayGpu.loadFailed";
+  else if (list && match === undefined) warning = "displayGpu.missing";
+  return (
+    <div className="row stack">
+      <div className="row-text">
+        <label className="row-title" htmlFor={id}>
+          {t("displayGpu.title")}
+        </label>
+        <div className="row-desc" id={`${id}-hint`}>
+          {t("displayGpu.hint")}
+        </div>
+        <div id={`${id}-status`} role="status">
+          {warning && (
+            <div className="row-status warn">
+              <IconWarn size={14} />
+              {t(warning)}
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="row-control">
+        <GlassSelect
+          icon={IconCpu}
+          id={id}
+          name="virtual_display_gpu"
+          aria-describedby={`${id}-hint ${id}-status`}
+          value={match ?? selected}
+          disabled={list === null}
+          aria-busy={pending !== null}
+          onChange={(e) => {
+            setSaveFailed(false);
+            setPending(e.target.value);
+          }}
+        >
+          <option value="">{t("displayGpu.auto")}</option>
+          <option value="default">{t("displayGpu.default")}</option>
+          {match === undefined && <option value={selected} disabled>{selected}</option>}
+          {names.map((name) => (
+            <option key={name} value={name}>{name}</option>
+          ))}
+        </GlassSelect>
+        <button
+          type="button"
+          className="icon-btn refresh-gpu"
+          aria-label={t("displayGpu.refresh")}
+          title={t("displayGpu.refresh")}
+          disabled={list === null || pending !== null}
+          onClick={() => {
+            setList(null);
+            setSaveFailed(false);
+          }}
+        >
+          {list === null || pending !== null ? <span className="spinner tiny" /> : <IconRefresh size={18} />}
+        </button>
+      </div>
+    </div>
   );
 }
 

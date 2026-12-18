@@ -6,7 +6,7 @@
 //! * **正常结束**（控制端断开：断开按钮、关掉标签页 / 窗口；本机断开所有控制端、更换控制码）：马上算；
 //! * **断线**（失联、连接出错，被控端和服务器的连接断了，被控端的任务被中止）：控制端多半在重连，
 //!   再等 [`RECONNECT`]，没人回来才算。期间又断了一个就从那时重新等；正常结束了一个就不等了；
-//! * **本机有人要用电脑**：防窥开着时本机有人按了键、点了鼠标（[`local_input`]）。断线了在等的不再等，
+//! * **本机有人要用电脑**：防窥期间有人按了键、点了鼠标（[`local_input`]）。断线了在等的不再等，
 //!   马上算；还连着的不管，不过之后 [`PRESENT`] 里断线了也不等。控制端的应用被杀掉（手机上划掉后台）时
 //!   发不出断开，中转要过 10 秒左右才发现它不在了，再等重连的话本机的人要对着黑屏等快一分钟。
 //!   远程控制结束时照样按设置决定是否锁屏；控制端重连上来时防窥照样打开（握手里带着）。
@@ -19,10 +19,6 @@
 //!   **先锁屏**，等锁屏界面出来，**再退出防窥模式**。
 //!   反过来的话，本机的显示器恢复之后、锁屏之前，那一下本机的桌面就露出来了。
 //!
-//! **挂机**（控制端打开，见 `airhand_proto::session` 的"防窥模式"）：远程控制结束时**不锁屏、不退出防窥模式**，
-//! 本机的显示器一直黑着，直到被控端上连按 5 次 Esc（[`esc_pressed`]）、控制端关掉防窥、或者被控端退出。
-//! 挂机时本机有人按键、点鼠标也不结束它。
-//!
 //! 被控端停下来（退出、升级、卸载、关机）时还有远程控制（连着的、断线了在等的）也算结束：按设置决定是否锁屏，
 //! 之后 `virtual_display::shutdown` 恢复本机的显示器（[`shutdown`]）。
 //!
@@ -30,7 +26,7 @@
 //! 没人登录、已经锁着时什么也不做）；macOS 是"锁定屏幕"（`SACLockScreenImmediate`，等会话信息里说锁上了；
 //! 已经锁着时什么也不做）；Linux 是 `loginctl lock-session`，不行再试 `xdg-screensaver lock`。
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -44,23 +40,21 @@ pub const RECONNECT: Duration = Duration::from_secs(30);
 /// 本机的人按了键、点了鼠标（[`local_input`]）之后这么久里断线的控制端不等它重连：控制端的应用被杀掉时，
 /// 中转大约 10 秒后（QUIC 的空闲超时）才发现它不在了，这之前按的也算
 const PRESENT: Duration = Duration::from_secs(30);
-/// 挂机时本机的人连按这么多次 Esc（[`ESC_WINDOW`] 之内）就退出挂机
-const ESC_PRESSES: u32 = 5;
-/// 连按 Esc 的时间窗：从第一下算起
-const ESC_WINDOW: Duration = Duration::from_secs(3);
 
 /// 远程控制在不在、断线的在不在等（见模块说明）。纯逻辑，执行在 [`run`]
 #[derive(Debug, Default)]
 struct State {
-    /// 确认了握手、还没结束的会话
-    live: HashSet<u64>,
+    /// 确认了握手、还没结束的会话。值为 true 的是普通远程桌面，只有它们触发自动防窥。
+    live: HashMap<u64, bool>,
     /// 有断线的会话在等重连
     waiting: bool,
+    /// 等重连的包括普通远程桌面：重连延续这一轮，不重新应用防窥默认值。
+    waiting_desktop: bool,
     /// 每次开始等、不再等都加一：过时的等待到期时什么也不做
     epoch: u64,
     /// 被控端要停下来了（[`shutdown`] 之后什么也不做）
     stopping: bool,
-    /// 本机的人上一次按键、点鼠标（防窥开着的时候，见 [`local_input`]）；用过一次就清掉
+    /// 本机的人上一次按键、点鼠标（防窥期间，见 [`local_input`]）；用过一次就清掉
     local: Option<Instant>,
 }
 
@@ -77,12 +71,11 @@ enum Action {
 }
 
 impl State {
-    fn join(&mut self, session_id: u64, desktop: bool) {
-        if desktop {
-            self.live.insert(session_id);
-        } else {
-            self.live.remove(&session_id);
-        }
+    /// 返回是否开始了新一轮桌面控制。仅观看、扩展屏、远程应用不占用这次机会。
+    fn join(&mut self, session_id: u64, desktop: bool) -> bool {
+        let first = desktop && !self.waiting_desktop && !self.live.values().any(|&d| d);
+        self.live.insert(session_id, desktop);
+        first && !self.stopping
     }
 
     /// 会话结束了：`clean` 是正常结束（见模块说明）
@@ -91,7 +84,10 @@ impl State {
     }
 
     fn leave_at(&mut self, session_id: u64, clean: bool, now: Instant) -> Action {
-        if !self.live.remove(&session_id) || self.stopping {
+        let Some(desktop) = self.live.remove(&session_id) else {
+            return Action::Nothing;
+        };
+        if self.stopping {
             return Action::Nothing;
         }
         if !clean {
@@ -104,6 +100,7 @@ impl State {
             }
             self.epoch += 1;
             self.waiting = true;
+            self.waiting_desktop |= desktop;
             return Action::Wait(self.epoch);
         }
         if !self.live.is_empty() {
@@ -115,10 +112,7 @@ impl State {
             };
         }
         // 最后一个正常结束了：不用再等断线的了
-        self.epoch += 1;
-        self.waiting = false;
-        self.local = None;
-        Action::End
+        self.stop_waiting()
     }
 
     /// 第 `epoch` 轮等待到期了
@@ -126,16 +120,10 @@ impl State {
         if epoch != self.epoch || !self.waiting || self.stopping {
             return Action::Nothing;
         }
-        self.waiting = false;
-        if self.live.is_empty() {
-            self.local = None;
-            Action::End
-        } else {
-            Action::Release
-        }
+        self.stop_waiting()
     }
 
-    /// 防窥开着时本机的人按键、点鼠标（见 [`local_input`]）
+    /// 防窥期间本机的人按键、点鼠标（见 [`local_input`]）
     fn local_input(&mut self, now: Instant) -> Action {
         if self.stopping {
             return Action::Nothing;
@@ -153,10 +141,11 @@ impl State {
             .is_some_and(|t| now.saturating_duration_since(t) < PRESENT)
     }
 
-    /// 不再等断线的控制端重连：一个会话都不剩了就结束，不然只退出防窥（和等待到期一样）
+    /// 不再等断线的控制端重连：一个会话都不剩了就结束，不然只退出防窥
     fn stop_waiting(&mut self) -> Action {
         self.epoch += 1;
         self.waiting = false;
+        self.waiting_desktop = false;
         self.local = None;
         if self.live.is_empty() {
             Action::End
@@ -209,18 +198,20 @@ impl Drop for Presence {
 pub struct Slot(Arc<Mutex<Option<Presence>>>);
 
 impl Slot {
-    /// 控制端确认了握手。重复调用只更新是否实际控制，不经过 leave（切换仅观看不能锁屏）。
-    pub fn confirmed(&self, session_id: u64, desktop: bool) {
+    /// 控制端确认了握手。只有新一轮的第一个普通桌面返回 true，重复调用不会再次触发。
+    pub fn confirmed(&self, session_id: u64, desktop: bool) -> bool {
         let mut p = self.0.lock().unwrap();
         if let Some(existing) = p.as_ref() {
+            // 同一个连接可以在控制和仅观看之间切换，不经过 leave（不能因此锁屏）。
             debug_assert_eq!(existing.session_id, session_id);
-        } else {
-            *p = Some(Presence {
-                session_id,
-                ended: false,
-            });
+            return state().join(session_id, desktop);
         }
-        state().join(session_id, desktop);
+        let first = state().join(session_id, desktop);
+        *p = Some(Presence {
+            session_id,
+            ended: false,
+        });
+        first
     }
 
     /// 会话结束了：`clean` 是正常结束（控制端断开、本机断开了它），不是的话等它重连（见模块说明）
@@ -237,44 +228,17 @@ fn leave(session_id: u64, clean: bool) {
     run(action);
 }
 
-/// 防窥开着时本机的人按键、点鼠标、滚滚轮（Windows 的低级钩子、macOS 的事件监听看到，都在自己的线程上调用，
-/// 见 `virtual_display`）：本机有人要用电脑。断线了在等重连的控制端不再等：一个会话都不剩了就结束远程控制、
-/// 退出防窥；还连着的控制端不管（见模块说明）。挂着机时什么也不结束（见模块说明的"挂机"）
+/// 防窥期间本机的人按键、点鼠标、滚滚轮（Windows 的低级钩子、macOS 的只读事件监听在自己的线程上调用，
+/// 见 `virtual_display`）：本机有人要用电脑。断线了在等重连的控制端不再等：一个会话都不剩了就结束
+/// 远程控制；还连着的控制端不管（见模块说明）
 pub fn local_input() {
     let action = state().local_input(Instant::now());
     if action != Action::Nothing {
         info!(
             "someone at the computer wants to use it, not waiting for the controller to reconnect"
         );
-        // 管输入的线程要马上回到它的消息循环 / run loop：退出防窥要拿别的锁，放在自己的线程上
+        // 监听线程要马上回到它的消息循环 / run loop：退出防窥要拿别的锁，放在自己的线程上
         spawn(move || run(action));
-    }
-}
-
-/// 挂机时本机的人连按 Esc：这一轮按了几下、第一下是什么时候（过了一轮就重新数）
-static ESC: LazyLock<Mutex<(u32, Option<Instant>)>> = LazyLock::new(Mutex::default);
-
-/// 本机的人按了一下 Esc（Windows 的低级钩子、macOS 的事件监听看到，见 `virtual_display`）：挂着机时
-/// [`ESC_WINDOW`] 之内连按 [`ESC_PRESSES`] 次就退出挂机（[`virtual_display::end_hold`]）；没挂着机时什么也不做
-pub fn esc_pressed() {
-    let now = Instant::now();
-    let count = {
-        let mut s = ESC.lock().unwrap();
-        let (count, first) = match s.1 {
-            Some(first) if now.duration_since(first) <= ESC_WINDOW => (s.0 + 1, first),
-            _ => (1, now),
-        };
-        *s = if count >= ESC_PRESSES {
-            (0, None)
-        } else {
-            (count, Some(first))
-        };
-        count
-    };
-    if count >= ESC_PRESSES && virtual_display::hold() {
-        info!("Esc pressed {ESC_PRESSES} times at the computer: ending the privacy hold");
-        // 管输入的线程要马上回到它的消息循环 / run loop：退出防窥要拿别的锁，放在自己的线程上
-        spawn(virtual_display::end_hold);
     }
 }
 
@@ -282,10 +246,6 @@ pub fn esc_pressed() {
 fn run(action: Action) {
     match action {
         Action::Nothing => {}
-        // 挂机：防窥一直开着，不锁屏（见模块说明）
-        Action::Release | Action::End if virtual_display::hold() => {
-            info!("the remote control ended, privacy mode stays on (hold)");
-        }
         Action::Release => virtual_display::release_privacy(),
         Action::Wait(epoch) => spawn(move || {
             std::thread::sleep(RECONNECT);
@@ -309,7 +269,7 @@ fn spawn(f: impl FnOnce() + Send + 'static) {
     }
 }
 
-/// 结束远程后锁屏：启动时按 config.toml 的 `lock_on_end`，托盘菜单或设置里切换的马上生效（[`set_lock_on_end`]）
+/// 结束远程后锁屏：启动时按 config.toml 的 `lock_on_end`，设置里切换的马上生效（[`set_lock_on_end`]）
 static LOCK_ON_END: LazyLock<AtomicBool> =
     LazyLock::new(|| AtomicBool::new(crate::config::settings().lock_on_end));
 
@@ -475,50 +435,40 @@ mod tests {
     fn a_clean_end_ends_now() {
         let mut s = State::default();
         assert_eq!(s.leave(1, true), Action::Nothing);
-        s.join(1, true);
+        assert!(s.join(1, true));
         assert_eq!(s.leave(1, true), Action::End);
         assert_eq!(s.leave(1, true), Action::Nothing);
-    }
-
-    #[test]
-    fn changing_view_only_does_not_end_a_connection() {
-        let mut s = State::default();
-        s.join(1, true);
-        s.join(1, false);
-        assert_eq!(s.leave(1, true), Action::Nothing);
-
-        s.join(2, false);
-        s.join(2, true);
-        assert_eq!(s.leave(2, true), Action::End);
+        assert!(s.join(2, true));
     }
 
     /// 断线了：等它重连，没回来才结束；过时的等待什么也不做
     #[test]
     fn a_dropped_session_gets_time_to_come_back() {
         let mut s = State::default();
-        s.join(1, true);
+        assert!(s.join(1, true));
         let Action::Wait(first) = s.leave(1, false) else {
             panic!()
         };
         // 回来了，又断了：从这时重新等
-        s.join(2, true);
+        assert!(!s.join(2, true));
         let Action::Wait(second) = s.leave(2, false) else {
             panic!()
         };
         assert_eq!(s.expire(first), Action::Nothing);
         assert_eq!(s.expire(second), Action::End);
         assert_eq!(s.expire(second), Action::Nothing);
+        assert!(s.join(3, true));
     }
 
     /// 重连上了：等待到期时还有人在控制，不锁屏（只退出防窥，它要的话重连时又打开了）；它正常断开时才结束
     #[test]
     fn a_reconnected_session_keeps_it_going() {
         let mut s = State::default();
-        s.join(1, true);
+        assert!(s.join(1, true));
         let Action::Wait(e) = s.leave(1, false) else {
             panic!()
         };
-        s.join(2, true);
+        assert!(!s.join(2, true));
         assert_eq!(s.expire(e), Action::Release);
         assert_eq!(s.leave(2, true), Action::End);
     }
@@ -527,10 +477,27 @@ mod tests {
     #[test]
     fn the_last_one_ends_it() {
         let mut s = State::default();
-        s.join(1, true);
-        s.join(2, true);
+        assert!(s.join(1, true));
+        assert!(!s.join(2, true));
         assert_eq!(s.leave(1, true), Action::Release);
         assert_eq!(s.leave(2, true), Action::End);
+    }
+
+    #[test]
+    fn non_desktop_sessions_do_not_start_or_extend_a_desktop_round() {
+        let mut s = State::default();
+        assert!(!s.join(1, false));
+        assert!(s.join(2, true));
+        assert_eq!(s.leave(2, true), Action::Release);
+        assert!(s.join(3, true)); // 仅观看还在，不影响下一次
+        let Action::Wait(epoch) = s.leave(3, false) else {
+            panic!()
+        };
+        assert_eq!(s.expire(epoch), Action::Release);
+        assert!(s.join(4, true)); // 过了重连期
+        assert_eq!(s.leave(4, true), Action::Release);
+        assert!(matches!(s.leave(1, false), Action::Wait(_)));
+        assert!(s.join(5, true)); // 只有非桌面会话在等重连
     }
 
     /// 有断线的在等：别人正常断开时不退出防窥（等断线的），最后一个正常断开了就不等了
@@ -581,7 +548,7 @@ mod tests {
         assert_eq!(s.local_input(t0), Action::End);
         assert_eq!(s.expire(e), Action::Nothing);
         // 用过了：下一次断线照样等
-        s.join(2, true);
+        assert!(s.join(2, true));
         assert!(matches!(s.leave_at(2, false, t0), Action::Wait(_)));
     }
 

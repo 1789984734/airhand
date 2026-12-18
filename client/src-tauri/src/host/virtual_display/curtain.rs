@@ -1,6 +1,6 @@
 //! 防窥模式（macOS）：本机的显示器黑屏，控制端照样看得到、操作得了；本机的键盘鼠标照常能用。
 //!
-//! Windows 撤下本机的显示器、只留虚拟显示器（见 `super` 的模块说明）。macOS 上停用显示器只有私有接口，进程没了
+//! Windows 默认用隐私屏保，也可撤下本机显示器、只留虚拟显示器（见 `super` 的模块说明）。macOS 上停用显示器只有私有接口，进程没了
 //! 显示器也不会自己回来；这里不动显示器，控制端看、操作的还是本机的显示器，只是本机的人看不到：
 //!
 //! * **调黑**：本机每个显示器的 gamma 表（显示器输出前最后一步的颜色映射）设成全 0。采集读的是它前面的帧缓冲，
@@ -11,14 +11,11 @@
 //!   （`SCContentFilter` 的 excludingWindows，见 `capture::sck`）。有的时候 gamma 表不起作用：M5 Pro / Max、
 //!   MacBook Neo 上的 macOS 26 收下了却不显示（苹果的问题），AirPlay、随航、DisplayLink 的显示器没有 gamma 表。
 //!   窗口挡不住鼠标指针（它在所有窗口上面），也不一定挡得住锁屏界面；
-//! * **看着键盘鼠标**：一个事件监听（`CGEventTap`，HID 那一层的最前面）只看不挡：本机的键盘、鼠标、触控板照常
-//!   工作，本机的人看着控制端的画面就能操作。它看到本机硬件来的输入（事件源是 `HIDSystemState` 的：键盘、鼠标、
-//!   触控板，媒体键、手势也是）时记下按键、点鼠标、滚动（移动鼠标不算：桌子被碰一下也会动），告诉 `host::ending`：
-//!   本机有人要用电脑，断线的控制端不再等它重连（见 `ending::local_input`；回调里只记一下，监听的线程每 [`TICK`]
-//!   看一眼）。被控端自己注入的（事件源带着 [`INJECTED`] 记号）和别的程序合成的不算。挂机时连按 5 次 Esc 退出挂机
-//!   （见 `host::ending::esc_pressed`）。要"辅助功能"权限（注入输入
-//!   本来就要它，没有就开不了：[`usable`]）。系统停用了监听（回调超时、本机输入太多）马上重新启用。
-//!   看不到的：密码框有焦点时（"安全输入"）键盘事件不经过事件监听；
+//! * **看着键盘鼠标**：一个只读事件监听（`CGEventTap`，HID 那一层的最前面）不拦截本机输入。
+//!   它看到本机硬件来的按键、点鼠标、滚动（移动鼠标不算）时告诉 `host::ending`：本机有人要用电脑，断线的控制端不再等它
+//!   重连（见 `ending::local_input`；回调里只记一下，监听的线程每 [`TICK`] 看一眼）。被控端自己注入的（事件源带着
+//!   [`INJECTED`] 记号）和别的程序合成的不算。要"辅助功能"权限（注入输入本来就要它，没有就开不了：[`usable`]）。
+//!   系统停用了监听（回调超时、本机输入太多）马上重新启用。密码框有焦点时键盘事件不经过事件监听；
 //! * 补屏的虚拟显示器（见 [`super::mac`]）不用调黑、不用盖：本机的人看不到它。
 //!
 //! 两个线程：事件监听在 `airhand-privacy-input` 的 run loop 上，这个线程不做别的（注入的输入也要经过监听，
@@ -29,7 +26,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ptr::{NonNull, null_mut};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -64,14 +61,10 @@ const GAMMA_RETRY: Duration = Duration::from_secs(10);
 /// 黑窗口最多几个（`curtain.m` 的 `MAX_COVERS`）
 const MAX_COVERS: usize = 32;
 
-/// 本机的人按键、点鼠标、滚动（见模块说明）：回调里只记一下，监听的线程再告诉 `ending`
+/// 看到了本机的人按键、点鼠标、滚动（见模块说明）：回调里只记一下，监听的线程再告诉 `ending`
 static PRESSED: AtomicBool = AtomicBool::new(false);
-/// 本机的人按了几下 Esc（按着不放的重复不算，见 [`escape`]）：回调里只记数，监听的线程再告诉 `ending`
-static ESC: AtomicU32 = AtomicU32::new(0);
-/// Esc 键的键码（`kVK_Escape`）
-const ESCAPE: i64 = 53;
 
-/// 看的事件：键盘、鼠标、触控板。`CGEventType` 里有的，加上只有 `NSEvent` 才有名字的几种
+/// 监听的事件：键盘、鼠标、触控板。`CGEventType` 里有的，加上只有 `NSEvent` 才有名字的几种
 const KINDS: [u32; 26] = [
     CGEventType::LeftMouseDown.0,
     CGEventType::LeftMouseUp.0,
@@ -237,15 +230,11 @@ fn watch_input(stop: &AtomicBool, started: mpsc::Sender<Result<()>>) {
     info!("privacy mode: watching the local keyboard and mouse (they still work)");
     // 上一次防窥留下的不算
     PRESSED.store(false, Ordering::Relaxed);
-    ESC.store(0, Ordering::Relaxed);
     while !stop.load(Ordering::Acquire) {
         tap.keep_enabled();
         CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, TICK.as_secs_f64(), false);
         if PRESSED.swap(false, Ordering::Relaxed) {
             crate::host::ending::local_input();
-        }
-        for _ in 0..ESC.swap(0, Ordering::Relaxed) {
-            crate::host::ending::esc_pressed();
         }
     }
     drop(tap);
@@ -385,32 +374,24 @@ struct Seen {
     local: bool,
 }
 
-/// 本机的人想用电脑：本机硬件来的按键、按下鼠标键、滚动（见模块说明）；被控端注入的、别的程序合成的不算。
-/// 移动鼠标不算：桌子被碰一下也会动
+/// 本机的人想用电脑：按键、按下鼠标键、滚动。移动鼠标不算：桌子被碰一下也会动
 fn presses(e: &Seen) -> bool {
-    e.local
-        && !e.ours
-        && matches!(
-            CGEventType(e.kind),
-            CGEventType::KeyDown
-                | CGEventType::LeftMouseDown
-                | CGEventType::RightMouseDown
-                | CGEventType::OtherMouseDown
-                | CGEventType::ScrollWheel
-        )
+    matches!(
+        CGEventType(e.kind),
+        CGEventType::KeyDown
+            | CGEventType::LeftMouseDown
+            | CGEventType::RightMouseDown
+            | CGEventType::OtherMouseDown
+            | CGEventType::ScrollWheel
+    )
 }
 
-/// 本机的人按了一下 Esc（按着不放的重复不算）：挂机时连按 5 次退出挂机（见 `host::ending::esc_pressed`）
-fn escape(e: &Seen, ev: &CGEvent) -> bool {
-    let field = |f| CGEvent::integer_value_field(Some(ev), f);
-    e.local
-        && !e.ours
-        && CGEventType(e.kind) == CGEventType::KeyDown
-        && field(CGEventField::KeyboardEventKeycode) == ESCAPE
-        && field(CGEventField::KeyboardEventAutorepeat) == 0
+/// 只报告本机硬件输入；远程注入和其他程序合成的事件不算。
+fn reports(e: &Seen) -> bool {
+    e.local && !e.ours && presses(e)
 }
 
-/// 装在线程的 run loop 上的事件监听。丢掉时撤掉
+/// 装在线程的 run loop 上的只读事件监听。丢掉时撤掉
 struct Tap {
     port: CFRetained<CFMachPort>,
     source: CFRetained<CFRunLoopSource>,
@@ -429,13 +410,13 @@ impl Tap {
             CGEvent::tap_create(
                 at,
                 CGEventTapPlacement::HeadInsertEventTap,
-                CGEventTapOptions::Default,
+                CGEventTapOptions::ListenOnly,
                 MASK,
                 Some(filter),
                 info,
             )
         };
-        // HID 那一层最早（注入的输入也从这里进来，带着记号，不算本机的人）；装不上的话装在会话那一层
+        // HID 那一层最早（注入的输入也从这里进来）；装不上的话装在会话那一层
         let port = create(CGEventTapLocation::HIDEventTap)
             .or_else(|| create(CGEventTapLocation::SessionEventTap))
             .ok_or_else(|| {
@@ -475,7 +456,7 @@ impl Drop for Tap {
     }
 }
 
-/// 事件监听的回调（在装它的线程的 run loop 里调用）：只看不动，事件原样放过去
+/// 只读事件监听的回调：记录本机操作，所有事件都原样交给系统。
 unsafe extern "C-unwind" fn filter(
     _proxy: CGEventTapProxy,
     kind: CGEventType,
@@ -499,11 +480,8 @@ unsafe extern "C-unwind" fn filter(
         local: field(CGEventField::EventSourceStateID)
             == CGEventSourceStateID::HIDSystemState.0 as i64,
     };
-    if presses(&seen) {
+    if reports(&seen) {
         PRESSED.store(true, Ordering::Relaxed);
-    }
-    if escape(&seen, ev) {
-        ESC.fetch_add(1, Ordering::Relaxed);
     }
     pass
 }
@@ -520,7 +498,34 @@ mod tests {
         }
     }
 
-    /// 本机硬件来的按键、按下鼠标键、滚动算本机有人想用电脑；移动、拖动、松开不算；被控端注入的、别的程序合成的不算
+    /// 本机硬件的按下和滚动会被报告；远程注入、其他程序合成的输入不报告。
+    #[test]
+    fn only_local_presses_are_reported() {
+        for kind in [
+            CGEventType::KeyDown,
+            CGEventType::LeftMouseDown,
+            CGEventType::MouseMoved,
+            CGEventType::LeftMouseDragged,
+            CGEventType::ScrollWheel,
+            CGEventType(14),
+            CGEventType(29),
+        ] {
+            let event = local(kind);
+            assert_eq!(reports(&event), presses(&event), "{kind:?}");
+            let ours = Seen {
+                ours: true,
+                ..event
+            };
+            assert!(!reports(&ours), "注入的 {kind:?}");
+            let synthetic = Seen {
+                local: false,
+                ..event
+            };
+            assert!(!reports(&synthetic), "合成的 {kind:?}");
+        }
+    }
+
+    /// 按键、按下鼠标键、滚动算本机有人想用电脑；移动、拖动、松开不算
     #[test]
     fn presses_are_someone_at_the_computer() {
         for kind in [
@@ -531,16 +536,6 @@ mod tests {
             CGEventType::ScrollWheel,
         ] {
             assert!(presses(&local(kind)), "{kind:?}");
-            let ours = Seen {
-                ours: true,
-                ..local(kind)
-            };
-            assert!(!presses(&ours), "注入的 {kind:?}");
-            let synthetic = Seen {
-                local: false,
-                ..local(kind)
-            };
-            assert!(!presses(&synthetic), "合成的 {kind:?}");
         }
         for kind in [
             CGEventType::MouseMoved,
@@ -559,7 +554,7 @@ mod tests {
             assert!(k < 64);
             assert_ne!(MASK & (1 << k), 0, "{k}");
         }
-        // 只有输入事件：不看别的（例如 Null = 0）
+        // 只有输入事件：不挡别的（例如 Null = 0）
         assert_eq!(MASK & 1, 0);
         assert_eq!(MASK.count_ones() as usize, KINDS.len());
     }

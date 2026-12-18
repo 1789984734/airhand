@@ -11,7 +11,7 @@
 //! * macOS 的登录时自动启动是系统的登录项（见 [`login_item`]），第一次从"应用程序"文件夹运行时默认打开；
 //! * `config.toml`（见 [`config`]）保存服务器设置、本机的控制码、控制台的"我的设备"
 //!   （见 [`devices`]）。Windows 在安装目录，macOS 在 `~/Library/Application Support/app.airhand.client/`，
-//!   Linux 在 `~/.config/airhand/`；被删掉了会自动重新生成。主页背景单独存放，临时文件退出时删除（见 [`ephemeral`]）；
+//!   Linux 在 `~/.config/airhand/`；被删掉了会自动重新生成。主页背景和防窥图片单独存放，临时文件退出时删除（见 [`ephemeral`]）；
 //! * 界面支持中文 / 英文，默认跟随系统语言，选过的记在 `config.toml` 里（见 [`i18n`]）；
 //! * macOS 可以在远程控制时暂停 AWDL（隔空投送等用的 Wi-Fi 直连），走 Wi-Fi 时不再周期性地卡顿（见 `awdl`）；
 //! * 自动检查更新（GitHub Releases，正式版 / 预发布版两个通道），托盘菜单、控制台里一键更新（见 [`update`]）。
@@ -356,8 +356,7 @@ fn show_console_window(app: &AppHandle) {
                 if theme.dark().is_none()
                     && let Ok(t) = w.theme()
                 {
-                    let _ =
-                        w.set_background_color(Some(theme::background(t == tauri::Theme::Dark)));
+                    let _ = w.set_background_color(Some(theme::background(t == tauri::Theme::Dark)));
                 }
                 let _ = w.set_focus();
             }
@@ -480,7 +479,7 @@ fn on_console_destroyed(app: &AppHandle) {
 /// 主窗口里对本机（被控端）和 Airhand 本身的操作（`app_action` 命令）。托盘菜单里的几项也走这里。
 /// 和界面之间的 JSON 是 `{ "cmd": "setLockOnEnd", "on": true }` 这样（见 `client/src/lib/api.ts` 的 `HostAction`）；
 /// 只有某个系统才有的操作在别的系统上什么也不做
-#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase")]
 enum Action {
     /// 断开所有正在控制本机的控制端
@@ -500,8 +499,24 @@ enum Action {
     SetRemoteTerminal {
         on: bool,
     },
+    #[cfg(target_os = "linux")]
+    SetWaylandMode {
+        mode: config::wayland::Mode,
+    },
     EndTerminal {
         number: u32,
+    },
+    #[cfg(windows)]
+    SetUsbKeyboardMouse {
+        on: bool,
+    },
+    #[cfg(windows)]
+    SetVirtualDisplayGpu {
+        gpu: String,
+    },
+    #[cfg(any(windows, target_os = "macos"))]
+    SetPrivacySettings {
+        change: host::virtual_display::settings::Change,
     },
     /// macOS：不自动睡眠
     SetPreventSleep {
@@ -587,10 +602,63 @@ fn do_action(app: &AppHandle, action: Action) {
                 h.set_remote_terminal(&state.hub, on);
             }
         }
+        #[cfg(target_os = "linux")]
+        Action::SetWaylandMode { mode } => {
+            if state.services.lock().unwrap().host.is_some() && host::wayland::active() {
+                let hub = state.hub.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if config::wayland::set(mode).is_ok() {
+                        hub.send_modify(|_| {});
+                    } else {
+                        warn!("can't save the Wayland sharing mode");
+                    }
+                });
+            }
+        }
         Action::EndTerminal { number } => match &state.services.lock().unwrap().host {
             Some(Hosting::InProcess(_)) => host::terminal::host().terminate(number),
             #[cfg(windows)]
             Some(Hosting::Service(link)) => link.send(winsvc::ipc::ToAgent::EndTerminal { number }),
+            None => {}
+        },
+        #[cfg(windows)]
+        Action::SetUsbKeyboardMouse { on } => match &state.services.lock().unwrap().host {
+            Some(Hosting::Service(link)) => {
+                link.send(winsvc::ipc::ToAgent::SetUsbKeyboardMouse { on });
+            }
+            Some(Hosting::InProcess(_)) => {
+                let hub = state.hub.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    host::set_usb_keyboard_mouse(&hub, on)
+                });
+            }
+            None => {}
+        },
+        #[cfg(windows)]
+        Action::SetVirtualDisplayGpu { gpu } => match &state.services.lock().unwrap().host {
+            Some(Hosting::Service(link)) => {
+                link.send(winsvc::ipc::ToAgent::SetVirtualDisplayGpu { gpu });
+            }
+            Some(Hosting::InProcess(_)) => {
+                let hub = state.hub.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    host::virtual_display::gpu::set(&hub, gpu)
+                });
+            }
+            None => {}
+        },
+        #[cfg(any(windows, target_os = "macos"))]
+        Action::SetPrivacySettings { change } => match &state.services.lock().unwrap().host {
+            #[cfg(windows)]
+            Some(Hosting::Service(link)) => {
+                link.send(winsvc::ipc::ToAgent::SetPrivacySettings { change });
+            }
+            Some(Hosting::InProcess(_)) => {
+                let hub = state.hub.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    host::virtual_display::settings::set(&hub, change)
+                });
+            }
             None => {}
         },
         Action::SetPreventSleep { on } => {
@@ -609,8 +677,7 @@ fn do_action(app: &AppHandle, action: Action) {
                 }
             });
         }
-        Action::SetPauseAwdl { on } =>
-        {
+        Action::SetPauseAwdl { on } => {
             #[cfg(target_os = "macos")]
             if awdl::enabled() != on {
                 awdl::toggle(app);
@@ -927,30 +994,16 @@ async fn set_play_remote_sound(state: tauri::State<'_, AppState>, on: bool) -> R
         .map_err(|e| Problem::failed(format!("{e:#}")))
 }
 
-/// 控制台自己的显示偏好（画面增强、本地光标、滚屏方式、新连接默认的防窥模式 / 剪贴板同步，见
-/// [`config::ConsolePrefs`]）：读的是现在的配置文件
+/// 只在打开设置 → 本机时列举显卡，不在主线程或每次刷新被控端状态时做。
 #[tauri::command]
-fn console_prefs() -> config::ConsolePrefs {
-    config::console_prefs()
-}
-
-/// 控制台里换了显示偏好：写进 config.toml。Windows 安装版：配置文件在安装目录里，由服务里的被控端维护
-/// （托盘没有写权限），经命名管道交给它写
-#[tauri::command]
-#[cfg_attr(not(windows), allow(unused_variables))]
-fn set_console_prefs(state: tauri::State<'_, AppState>, prefs: config::ConsolePrefs) {
+async fn virtual_display_gpus() -> Result<Vec<String>, Problem> {
     #[cfg(windows)]
-    if state.service_mode {
-        if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
-            link.send(winsvc::ipc::ToAgent::SetConsolePrefs { prefs });
-        }
-        return;
-    }
-    std::thread::spawn(move || {
-        if let Err(e) = config::save_console_prefs(&prefs) {
-            warn!("can't save the console preferences: {e:#}");
-        }
-    });
+    return tauri::async_runtime::spawn_blocking(host::virtual_display::gpu::names)
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")));
+    #[cfg(not(windows))]
+    Ok(Vec::new())
 }
 
 /// 主窗口里"本机"显示的（之后的变化是 `host-changed` 事件）
@@ -993,7 +1046,14 @@ async fn read_terminal(
 
 /// 主窗口里对本机和 Airhand 本身的操作（见 [`Action`]）
 #[tauri::command]
-fn app_action(app: AppHandle, action: Action) {
+fn app_action(app: AppHandle, window: tauri::WebviewWindow, action: Action) {
+    // 可能允许免本机确认的共享方式只在本机主窗口里设置。
+    #[cfg(target_os = "linux")]
+    if matches!(action, Action::SetWaylandMode { .. }) && window.label() != CONSOLE {
+        return;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = window;
     do_action(&app, action);
 }
 
@@ -1222,14 +1282,13 @@ pub fn run() {
             console_url,
             set_language,
             set_theme,
-            console_prefs,
-            set_console_prefs,
             wallpaper::wallpaper_load,
             wallpaper::wallpaper_save,
             set_software_cursor,
             set_play_remote_sound,
             host_state,
             read_terminal,
+            virtual_display_gpus,
             app_action,
             clipboard_text,
             set_fullscreen,
@@ -1344,12 +1403,8 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() != CONSOLE {
-                return;
-            }
-            match event {
-                WindowEvent::Destroyed => on_console_destroyed(window.app_handle()),
-                _ => {}
+            if window.label() == CONSOLE && matches!(event, WindowEvent::Destroyed) {
+                on_console_destroyed(window.app_handle());
             }
         })
         .build(tauri::generate_context!())
@@ -1520,19 +1575,12 @@ fn watch_permissions(hub: StatusHub) {
     });
 }
 
-/// macOS：再查一次登录时自动启动的状态（用户在系统设置里改了之后）。设置里显示着这一项（见 `status::autostart`），
-/// 所以在用户要看的之前查：打开"设置 → 本机"或从系统设置切回来时（见 `Action::RefreshAutostart`）。
-///
-/// 不能定时查：`status()` 每次都经 XPC 让系统（backgroundtaskmanagementd）重新做一遍代码签名校验，
-/// 自签名（没有 Developer ID）的 App 永远通不过、结果也缓存不下来，等于每查一次就把整个二进制读一遍
-/// （现在约 12 MB；之前每 2 秒问一次，有人 11 小时读了 236 GB，sqlpxc/airhand#194）。
-/// 改完之后可以用 `log show --predicate 'process == "backgroundtaskmanagementd"'` 确认没有
-/// `effectiveItemDispositionWithAuditToken` / `SecKeyVerifySignature` 了。
+/// 查询 SMAppService.status 可能让 backgroundtaskmanagementd 重读整个可执行文件（#194）。
+/// 不跟着权限轮询，只在用户查看“设置 → 本机”时同步系统里的改动，不重新登记。
 #[cfg(target_os = "macos")]
 fn refresh_login_item(hub: StatusHub) {
     login_item::run_async(move || {
         let before = hub.borrow().login_item;
-        // 还没查过（启动时由 login_item_startup 查）：不动
         if before.is_none() {
             return;
         }

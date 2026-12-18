@@ -1,5 +1,6 @@
 package app.airhand.android.ui
 
+import android.view.Surface as DisplaySurface
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -52,6 +53,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -67,12 +71,28 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
+import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.ServerState
 import app.airhand.android.data.AppLanguage
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
 import kotlin.math.roundToInt
+
+/** 连接与会话都看屏幕而不是分屏窗口。Display.Mode 按自然方向报告物理像素。 */
+@Composable
+internal fun screenResolution(): ExtensionResolution {
+    val display = LocalView.current.display
+    val config = LocalConfiguration.current
+    val metrics = LocalContext.current.resources.displayMetrics
+    return remember(display, config) {
+        if (display == null) return@remember ExtensionResolution(metrics.widthPixels, metrics.heightPixels)
+        val mode = display.mode
+        if (display.rotation == DisplaySurface.ROTATION_90 || display.rotation == DisplaySurface.ROTATION_270) {
+            ExtensionResolution(mode.physicalHeight, mode.physicalWidth)
+        } else ExtensionResolution(mode.physicalWidth, mode.physicalHeight)
+    }
+}
 
 /** 应用标志：渐变圆角方块 + 光标 */
 @Composable
@@ -155,9 +175,9 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
 @Composable
 internal fun ToggleRow(
     title: String,
+    desc: String? = null,
     checked: Boolean,
     modifier: Modifier = Modifier,
-    desc: String? = null,
     enabled: Boolean = true,
     warning: Boolean = false,
     icon: ImageVector? = null,

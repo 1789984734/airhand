@@ -115,15 +115,6 @@ fn signal_and_handshake_layout() {
         "8801625043615785181e190fa0190438f500f480f402",
     );
     golden(
-        SessionMode::DeviceAction(DeviceAction::LockScreen),
-        "820500",
-    );
-    golden(SessionMode::DeviceAction(DeviceAction::Restart), "820501");
-    golden(SessionMode::DeviceAction(DeviceAction::Shutdown), "820502");
-    golden(SessionMode::DeviceAction(DeviceAction::PowerMenu), "820503");
-    assert!(framing::decode_known::<SessionMode>(&[0x82, 5, 4]).is_err());
-    assert!(framing::decode_known::<SessionMode>(&[0x83, 5, 0, 1]).is_err());
-    golden(
         ControllerIntro {
             version: SESSION_VERSION,
             name: "PC".into(),
@@ -137,6 +128,22 @@ fn signal_and_handshake_layout() {
         },
         "8801625043615785181e190fa0190438f500f580f403",
     );
+    golden(
+        SessionMode::Extension(airhand_proto::handshake::ExtensionResolution {
+            width: 1080,
+            height: 1920,
+        }),
+        "8304190438190780",
+    );
+    golden(
+        SessionMode::DeviceAction(DeviceAction::LockScreen),
+        "820500",
+    );
+    golden(SessionMode::DeviceAction(DeviceAction::Restart), "820501");
+    golden(SessionMode::DeviceAction(DeviceAction::Shutdown), "820502");
+    golden(SessionMode::DeviceAction(DeviceAction::PowerMenu), "820503");
+    assert!(framing::decode_known::<SessionMode>(&[0x82, 5, 4]).is_err());
+    assert!(framing::decode_known::<SessionMode>(&[0x83, 5, 0, 1]).is_err());
     // 防窥模式：开着才写，数组多一项
     golden(
         ControllerIntro {
@@ -174,6 +181,90 @@ fn signal_and_handshake_layout() {
         "820102",
     );
     golden(Confirm::default(), "a0");
+}
+
+#[test]
+fn virtual_display_is_independent_of_stream_settings() {
+    let settings = VirtualDisplaySettings {
+        width: 1600,
+        height: 2560,
+        scale: 150,
+        follow: true,
+    };
+    golden(
+        ControllerMsg::VirtualDisplay(settings),
+        "82138184190640190a001896f5",
+    );
+    golden(
+        HostMsg::VirtualDisplay(Some(VirtualDisplayStatus {
+            settings,
+            state: VirtualDisplayState::Ready,
+            width: 1600,
+            height: 2560,
+            scale: 150,
+        })),
+        "8217818584190640190a001896f502190640190a001896",
+    );
+    golden(HostMsg::VirtualDisplay(None), "821780");
+    assert!(settings.valid());
+    assert!(VirtualDisplaySettings::default().valid());
+    assert!(
+        !VirtualDisplaySettings {
+            follow: true,
+            ..Default::default()
+        }
+        .valid()
+    );
+    for (width, height, scale) in [
+        (0, 400, 150),
+        (8192, 4321, 150),
+        (800, 400, 110),
+        (u32::MAX, 640, 1),
+    ] {
+        assert!(
+            !VirtualDisplaySettings {
+                width,
+                height,
+                scale,
+                ..settings
+            }
+            .valid()
+        );
+    }
+}
+
+#[test]
+fn screen_annotations() {
+    golden(HostMsg::Annotation { generation: 7 }, "82181b8107");
+    let annotate = |action| ControllerMsg::Annotate {
+        generation: 7,
+        action,
+    };
+    golden(annotate(Annotation::Undo), "82168207820180");
+    golden(annotate(Annotation::Clear), "82168207820280");
+    golden(
+        annotate(Annotation::Stroke {
+            display: 1,
+            color: 0xff3040,
+            width: 4,
+            points: vec![(0, 0), (65535, 32768)],
+        }),
+        "82168207820084011a00ff304004828200008219ffff198000",
+    );
+    let stroke = |width, n| Annotation::Stroke {
+        display: 0,
+        color: 0xffffff,
+        width,
+        points: vec![(65535, 65535); n],
+    };
+    assert!(!stroke(0, 2).valid());
+    assert!(!stroke(33, 2).valid());
+    assert!(!stroke(1, 1).valid());
+    assert!(!stroke(1, 2049).valid());
+    assert!(stroke(32, 2048).valid());
+    assert!(
+        framing::to_vec(&annotate(stroke(32, 2048))).len() < airhand_proto::MAX_CONTROL_MSG - 128
+    );
 }
 
 #[test]
@@ -311,6 +402,13 @@ fn session_messages_layout() {
         },
         "820e82056178",
     );
+    golden(
+        HostMsg::Privacy {
+            state: PrivacyState::ScreenOnly,
+            detail: None,
+        },
+        "820e8106",
+    );
     golden(ControllerMsg::Privacy { on: true }, "820d81f5");
     golden(ControllerMsg::HostMute { on: true }, "821181f5");
     golden(ControllerMsg::ViewOnly { on: false }, "821481f4");
@@ -327,6 +425,28 @@ fn session_messages_layout() {
             failed: false,
         },
         "821682f5f4",
+    );
+    golden(ControllerMsg::Extend { on: true }, "820f81f5");
+    golden(ControllerMsg::Extend { on: false }, "820f81f4");
+    golden(
+        ControllerMsg::OrientExtension { landscape: true },
+        "821281f5",
+    );
+    golden(
+        HostMsg::Extension {
+            state: ExtensionState::On,
+            landscape: None,
+            shared: false,
+        },
+        "82128103",
+    );
+    golden(
+        HostMsg::Extension {
+            state: ExtensionState::On,
+            landscape: Some(false),
+            shared: true,
+        },
+        "82128303f4f5",
     );
     golden(
         HostMsg::Gamepad {

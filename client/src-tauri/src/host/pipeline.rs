@@ -59,7 +59,7 @@ struct Ctrl {
 pub struct Config {
     /// 第几路画面（写进画面包头和编码器信息）
     pub stream: u8,
-    /// 看哪个显示器（或哪个窗口）
+    /// 看哪个显示器
     pub display: capture::Source,
     /// 这一路的画质（短边上限已经和这一路按显示的大小要的取了较严的）
     pub settings: QualitySettings,

@@ -13,6 +13,7 @@ import { IconPopIn, IconWarn } from "./Icons";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { SystemShortcuts } from "./SystemShortcuts";
 import { ApplicationStatus } from "./ApplicationPanel";
+import { AnnotationPanel, AnnotationToggle } from "./Annotation";
 import { RouteIndicator } from "./Route";
 
 /** 所有会话的弹出窗口里的界面 */
@@ -66,7 +67,8 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         </span>
         {live && st.direct !== null && <RouteIndicator direct={st.direct} route={st.route} target={p} popout />}
         <SystemShortcuts s={s} screen={p.screen} fullscreen={fullscreen} />
-        <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen, !s.viewOnly)} />
+        <AnnotationToggle s={s} screen={p.screen} />
+        <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen)} />
         <button
           className="tb-btn icon"
           title={t("session.popIn")}
@@ -90,7 +92,8 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         </div>
       )}
       {live && s.application && (!seamless || !s.appReady || s.appState === "minimized") && <ApplicationStatus s={s} />}
-      {live && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
+      {live && s.annotating && <AnnotationPanel s={s} screen={p.screen} />}
+      {live && !s.annotating && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
     </>
   );
 }

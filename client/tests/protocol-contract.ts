@@ -66,6 +66,27 @@ export const contract = {
       "sid": 3
     },
     {
+      "action": {
+        "color": 16711680,
+        "display": 1,
+        "points": [
+          [
+            0,
+            0
+          ],
+          [
+            65535,
+            32768
+          ]
+        ],
+        "type": "stroke",
+        "width": 4
+      },
+      "cmd": "annotate",
+      "generation": 7,
+      "sid": 3
+    },
+    {
       "cmd": "viewOnly",
       "on": true,
       "sid": 3
@@ -86,8 +107,23 @@ export const contract = {
       "sid": 3
     },
     {
-      "cmd": "privacyHold",
+      "cmd": "extend",
       "on": true,
+      "sid": 3
+    },
+    {
+      "cmd": "orientExtension",
+      "landscape": false,
+      "sid": 3
+    },
+    {
+      "cmd": "virtualDisplay",
+      "settings": {
+        "follow": true,
+        "height": 2560,
+        "scale": 150,
+        "width": 1600
+      },
       "sid": 3
     },
     {

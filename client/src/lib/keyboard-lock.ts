@@ -21,7 +21,6 @@ class PageFullscreen {
   private readonly doc: Document;
   private readonly keyboard?: Keyboard;
   private immersive = false;
-  private keyboardAllowed = true;
   /** 点过画面才为窗口模式请求网页全屏。短暂失焦只解键盘锁，不用再点一次。 */
   private windowed = false;
   private entering?: Promise<void>;
@@ -41,13 +40,6 @@ class PageFullscreen {
       this.windowed = false;
       if (this.request) this.unlock();
     });
-  }
-
-  /** 切换会话或全屏时更新：仅观看和当前不可操作的页面不能占用系统快捷键。 */
-  setKeyboardAllowed(allowed: boolean) {
-    this.keyboardAllowed = allowed;
-    if (allowed) this.syncLock();
-    else this.unlock();
   }
 
   /** 全屏按钮（和系统退出全屏）。不能因仅为键盘进入了网页全屏就跳过窗口全屏。 */
@@ -92,7 +84,7 @@ class PageFullscreen {
   }
 
   private syncLock() {
-    if (!this.keyboardAllowed || !this.focused || !this.doc.fullscreenElement || !(this.immersive || this.windowed)) return this.unlock();
+    if (!this.focused || !this.doc.fullscreenElement || !(this.immersive || this.windowed)) return this.unlock();
     if (this.request || !this.keyboard) return;
     const request = this.keyboard.lock();
     this.request = request;

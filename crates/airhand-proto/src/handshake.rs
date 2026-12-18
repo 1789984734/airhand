@@ -249,6 +249,21 @@ pub enum RoutePolicy {
     RelayOnly,
 }
 
+/// 扩展屏的实际像素数，与视频编码的短边上限无关。允许竖屏，最多一块 8K 屏。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub struct ExtensionResolution {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ExtensionResolution {
+    pub fn valid(self) -> bool {
+        (320..=8192).contains(&self.width)
+            && (320..=8192).contains(&self.height)
+            && self.width * self.height <= 8192 * 4320
+    }
+}
+
 /// 一次只允许一个明确的设备操作，不接受命令行或额外参数。不认识的操作必须拒绝。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
 #[cbor(index_only)]
@@ -265,7 +280,7 @@ pub enum DeviceAction {
     PowerMenu,
 }
 
-/// 第 7 项原来是终端开关。保留桌面（省略）、终端（true）的编码，应用和仅观看用整数，设备操作用 [5, 操作]：
+/// 第 7 项原来是终端开关。保留桌面（省略）、终端（true）的编码，应用和仅观看用整数，扩展屏用 [4, 宽, 高]，设备操作用 [5, 操作]：
 /// 不认识新模式的被控端必须解码失败，不能退回普通的桌面控制。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SessionMode {
@@ -273,10 +288,12 @@ pub enum SessionMode {
     Desktop,
     Terminal,
     Application,
-    /// 仅限已配对的双方，解开本次握手的 Confirm 后执行一次，返回结果就结束。
-    DeviceAction(DeviceAction),
     /// 只看桌面、听声音。会话中不能切换为控制模式。
     ViewOnly,
+    /// 只传独立扩展屏，不在启动中或失败后回退到主屏。
+    Extension(ExtensionResolution),
+    /// 仅限已配对的双方，解开本次握手的 Confirm 后执行一次，返回结果就结束。
+    DeviceAction(DeviceAction),
 }
 
 impl SessionMode {
@@ -295,8 +312,9 @@ impl<C> Encode<C> for SessionMode {
             Self::Desktop => e.bool(false)?,
             Self::Terminal => e.bool(true)?,
             Self::Application => e.u8(2)?,
-            Self::DeviceAction(action) => e.array(2)?.u8(5)?.encode(action)?,
             Self::ViewOnly => e.u8(3)?,
+            Self::Extension(size) => e.array(3)?.u8(4)?.u32(size.width)?.u32(size.height)?,
+            Self::DeviceAction(action) => e.array(2)?.u8(5)?.encode(action)?,
         };
         Ok(())
     }
@@ -313,6 +331,10 @@ impl<'b, C> Decode<'b, C> for SessionMode {
         }
         if d.datatype()? == minicbor::data::Type::Array {
             return match (d.array()?, d.u8()?) {
+                (Some(3), 4) => Ok(Self::Extension(ExtensionResolution {
+                    width: d.u32()?,
+                    height: d.u32()?,
+                })),
                 (Some(2), 5) => Ok(Self::DeviceAction(d.decode()?)),
                 _ => Err(minicbor::decode::Error::message("unknown session mode")),
             };
@@ -346,6 +368,7 @@ open_enum! {
         /// 要的是终端会话，被控端不提供终端：平台不支持，或者本机用户没有允许
         TerminalUnavailable = 2 => "terminalUnavailable",
         ApplicationUnavailable = 3 => "applicationUnavailable",
+        ExtensionUnavailable = 4 => "extensionUnavailable",
     }
 }
 

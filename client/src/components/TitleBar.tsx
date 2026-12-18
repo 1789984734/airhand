@@ -33,6 +33,7 @@ import {
   IconSettings,
   IconTerminal,
   IconAppWindow,
+  IconExtension,
   IconWarn,
   IconWinClose,
   IconWinMaximize,
@@ -233,6 +234,8 @@ function SessionTab({
             <IconTerminal size={15} className={`tab-term ${s.state}`} />
           ) : app ? (
             <IconAppWindow size={16} className={`tab-term ${s.state}`} />
+          ) : s.extension ? (
+            <IconExtension size={16} className={`tab-term ${s.state}`} />
           ) : s.viewOnly ? (
             <IconEye size={16} className={`tab-term ${s.state}`} />
           ) : (

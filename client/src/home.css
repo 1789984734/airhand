@@ -106,7 +106,7 @@
   flex-direction: column;
   gap: var(--space);
 }
-.connect-form:has(.pairing-field, #connect-relay) { gap: clamp(10px, 1.85vh, 22px); }
+.connect-form:has(.resolution-field, .pairing-field, #connect-relay) { gap: clamp(10px, 1.85vh, 22px); }
 .connect-form .field { gap: clamp(7px, 1.25vh, 14px); }
 .connect-form .glass-select { font-size: clamp(14px, 2.35cqi, 16px); }
 .connect-form .glass-select select { min-height: 44px; }
@@ -130,6 +130,7 @@
   .connect-card:has(#connect-relay) .connect-heading { flex-basis: clamp(68px, 24vh - 72px, 210px); }
   .crystal-mark { width: auto; height: min(68%, 12vh, 16cqi); }
   .connect-form { flex: none; padding-bottom: 8px; }
+  .connect-form:has(.resolution-field[open]) { gap: clamp(10px, 1.45vh, 18px); }
 }
 
 /* 每组共用一枚透镜，文字与原生 radio 位于上层；透明内边距是镜片的行程边界。 */
@@ -214,9 +215,25 @@
 .choices:disabled { opacity: .7; }
 .choices input:disabled { cursor: not-allowed; }
 .choices.dragging { cursor: grabbing; }
+.privacy-options .choices, .resolution-options .choices { --pad: 4px; border-radius: 17px; }
+:is(.privacy-options, .resolution-options) .choices label > span {
+  min-height: 34px;
+  font-size: 13px;
+  line-height: 1.4;
+  gap: 7px;
+  padding-inline: 6px;
+  border-radius: 13px;
+  text-wrap: balance;
+}
+:is(.privacy-options, .resolution-options) .choice-lens { border-radius: 13px; }
+.privacy-options .choices svg { flex: none; }
 .choices input[aria-disabled="true"], .switch[aria-disabled="true"]:enabled { cursor: wait; }
+.privacy-options { container: privacy / inline-size; }
+@container privacy (width < 535px) {
+  .privacy-options .choices label > span { flex-direction: column; gap: 4px; padding: 7px 3px; }
+}
 
-/* 输入、粘贴和配对 */
+/* 输入、粘贴和模式附加选项 */
 .code-entry, .device-search, .big-code, .pairing-code {
   display: flex;
   align-items: center;
@@ -280,7 +297,7 @@
 }
 .paste-btn svg { width: 1.2em; height: auto; }
 .paste-btn:hover, .big-code:hover:enabled .copy-action, .pairing-code:hover { background-color: var(--press); }
-.connect-form .pairing-input {
+.resolution-size input, .connect-form .pairing-input {
   min-width: 0;
   width: 100%;
   padding-inline: 14px;
@@ -293,6 +310,44 @@
   background: var(--well);
   box-shadow: var(--edge);
 }
+.resolution-field summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  list-style: none;
+  padding: 12px 15px;
+  border-radius: var(--r-lg);
+  font-size: var(--label);
+  font-weight: 550;
+  cursor: pointer;
+  background: var(--well);
+  box-shadow: var(--edge), var(--outline);
+}
+.resolution-field summary::-webkit-details-marker { display: none; }
+.resolution-field summary .codec-hint { margin-left: auto; text-align: end; }
+.resolution-field summary svg { flex: none; }
+.resolution-field[open] summary svg { transform: rotate(180deg); }
+.resolution-field > :not(summary) { margin-top: 10px; }
+.resolution-options {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 284px), 1fr));
+}
+.resolution-size { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.resolution-size label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.resolution-size label[for="extension-preset"] { grid-column: 1 / -1; }
+@container card (width >= 490px) {
+  .resolution-size:has(select) { grid-template-columns: minmax(270px, 2.4fr) repeat(2, minmax(0, 1fr)); }
+  .resolution-size label[for="extension-preset"] { grid-column: auto; }
+}
+.resolution-size .glass-select select { min-height: 42px; font-size: 14px; }
+.resolution-size input[aria-invalid="true"] { border-color: var(--bad); }
 .connect-form .pairing-input { height: clamp(46px, 6.1vh, 58px); font-size: 22px; letter-spacing: .1em; }
 .connect-form .pairing-input:focus { border-color: var(--primary); box-shadow: var(--edge), 0 0 0 2px var(--ring); }
 .terminal-explainer { min-height: clamp(90px, 13.6vh, 140px); padding: 18px; background: var(--well); border-radius: var(--r-lg); }
@@ -561,7 +616,7 @@
     transition: transform .36s var(--spring);
   }
   .modes input:enabled:hover + span svg, .device-open:enabled:hover .avatar { transform: translateY(-2px) scale(1.06); }
-  .quality-field .field-hint span, .device-actions, .host-access[open] .row,
+  .quality-field .field-hint span, .device-actions, .host-access[open] .row, .resolution-field[open] > :not(summary),
   .undo-bar, .device-item { animation: lift .3s var(--ease); }
   .copy-action.done, .paste-btn { animation: settle .36s var(--spring); }
   .big-code:enabled:active .copy-action, .paste-btn:active { transform: scale(.91); }
@@ -642,7 +697,7 @@
   .home .card-foot { justify-content: flex-start; }
 }
 @media (pointer: coarse) {
-  .choices label > span, .home .icon-btn, .paste-btn, .pairing-code, .device-search input, .device-actions button,
+  .choices label > span, .privacy-options .choices label > span, .home .icon-btn, .paste-btn, .pairing-code, .device-search input, .device-actions button,
   .home .text-btn, .host-access summary { min-height: 44px; }
   .home .icon-btn { min-width: 44px; }
   .device-search input, .connect-form .glass-select select { font-size: 16px; }

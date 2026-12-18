@@ -36,7 +36,7 @@ export function DeviceList() {
   const [removed, setRemoved] = useState<SavedDevice | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const web = api.kind === "web";
-  const open = new Map(sessions.filter(isDesktop).filter((s) => s.mode === mode && s.server === relay.server).map((s) => [s.code, s]));
+  const open = new Map(sessions.filter(isDesktop).filter((s) => s.server === relay.server && s.mode === mode).map((s) => [s.code, s]));
   const shown = devices.filter((d) => matchDevice(d, query));
 
   useEffect(() => {
@@ -83,9 +83,9 @@ export function DeviceList() {
           {shown.map((d) => (
             <DeviceItem key={`${d.server}/${d.code}`} device={d} session={mode === "application" ? undefined : open.get(d.code)} disabled={disabled}
               mode={mode}
-              onOpen={() => mode === "terminal" ? void openTerminal(d.code, { server: d.server })
-                : void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode, server: d.server })}
-              onApp={() => void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode: "application", server: d.server })}
+              onOpen={() => mode === "terminal" ? void openTerminal(d.code)
+                : void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode })}
+              onApp={() => void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode: "application" })}
               onForget={() => {
                 forgetDevice(d);
                 setRemoved(d);
@@ -137,8 +137,6 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
   const action = mode === "application" ? t("apps.choose") : mode === "desktop" ? "" : t(`connect.${mode}`);
   const platform = session?.hostPlatform ?? devicePlatform(device.os);
   const canUsePrivacy = platform === "windows" || platform === "mac";
-  const privacyDefault = useStore((s) => s.privacy);
-  const autoPrivacy = device.autoPrivacy ?? privacyDefault;
   const Icon = DEVICE_ICONS[platform];
   const preset = device.quality && matchPreset(device.quality);
   const status = session
@@ -149,7 +147,7 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
   const meta = (
     <span className="device-sub">
       {session && <span className={`dot ${session.state}`} />}
-      {mode === "desktop" && !session && canUsePrivacy && autoPrivacy && (
+      {mode === "desktop" && !session && canUsePrivacy && device.autoPrivacy && (
         <span className="device-auto-privacy" title={t("devices.autoPrivacy")}>
           <IconShield size={14} /><span className="visually-hidden">{t("devices.autoPrivacy")}</span>
         </span>
@@ -229,7 +227,7 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
               <ToggleRow
                 title={t("devices.autoPrivacy")}
                 desc={t("devices.autoPrivacyHint")}
-                checked={autoPrivacy}
+                checked={device.autoPrivacy === true}
                 onChange={(on) => setAutoPrivacy(device, on)}
               />
             </div>
@@ -238,7 +236,7 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
             <button disabled={disabled} onClick={onApp}><IconAppWindow size={17} />{t("apps.choose")}</button>
           )}
           {mode !== "viewOnly" && mode !== "terminal" && (
-            <button disabled={disabled} title={t("devices.terminal")} onClick={() => void openTerminal(device.code, { server: device.server })}>
+            <button disabled={disabled} title={t("devices.terminal")} onClick={() => void openTerminal(device.code)}>
               <IconTerminal size={17} />{t("connect.openTerminal")}
             </button>
           )}

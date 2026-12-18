@@ -1,7 +1,9 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭窗口（先确认）、对本机的操作、全屏。
 import { api, toProblem, type HostAction, type QualitySettings, type SavedDevice } from "./api";
+import { extensionResolution, followsScreen, type ExtensionChoice } from "./connection-form";
 import * as devices from "./devices";
 import { pageFullscreen } from "./keyboard-lock";
+import { localScreen } from "./local-screen";
 import { OS } from "./platform";
 import { RemoteSession, type DesktopMode } from "./session";
 import { emptyDraft, isDesktop, selectedRelay, store, type Session } from "./store";
@@ -35,12 +37,26 @@ function targetFor(opts: OpenOptions) {
  * 连接控制码为 `code` 的电脑，在主页上显示进度和错误，连上后打开一个会话标签。
  * 已经有这台电脑的活动标签：切过去。已断开的标签从主页重新连接时按新会话处理。
  */
-export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions & { mode?: DesktopMode } = {}): Promise<void> {
+export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions & { mode?: DesktopMode; extension?: ExtensionChoice } = {}): Promise<void> {
   const target = targetFor(opts);
   if (!target) return;
   const st = store.get();
   const mode = opts.mode ?? "desktop";
-  // 仅观看绝不能复用能操作的标签。同一台电脑的不同应用仍可同时打开，连接仍按服务器隔离。
+  let extension = mode === "extension" ? opts.extension : undefined;
+  if (mode === "extension" && !extension) {
+    const draft = st.draft.resolution;
+    const follow = followsScreen(draft);
+    const screen = draft.local || follow ? await localScreen() : undefined;
+    // 读系统显示器期间可能换了目标，或者已经从另一个入口发起连接。
+    if (store.get().draft !== st.draft || store.get().view !== st.view) return;
+    const size = extensionResolution(draft, screen);
+    if (!size) {
+      store.patchDraft({ mode, resolutionError: true });
+      return;
+    }
+    extension = { ...size, follow };
+  }
+  // 仅观看绝不能复用能操作的标签。同一台电脑的不同应用仍可同时打开。
   const id = { server: target.server, code };
   const dup = mode !== "application" && st.sessions.filter(isDesktop).find((s) => s.mode === mode && devices.sameDevice(s, id));
   if (dup && dup.state !== "closed") {
@@ -59,7 +75,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   pending = attempt;
   let s: RemoteSession;
   try {
-    s = new RemoteSession(target, code, settings, saved, opts.pairing, mode);
+    s = new RemoteSession(target, code, settings, saved, opts.pairing, mode, extension);
     attempt.session = s;
     await s.open();
   } catch (e) {
@@ -74,6 +90,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   s.onConnected = rememberSession;
   s.onSettingsChange = rememberQuality;
   s.onInputSettingsChange = rememberInputSettings;
+  s.onDisplaySettingsChange = (patch) => setDevices(devices.patchDevice(store.get().devices, s, patch));
 }
 
 /**
@@ -136,7 +153,7 @@ export function closeTab(view: string) {
 export function reopenLast() {
   const r = store.get().recent[0];
   if (!r) return;
-  if (r.settings && r.mode !== "terminal") void openSession(r.code, r.settings, { mode: r.mode, server: r.server });
+  if (r.settings && r.mode !== "terminal") void openSession(r.code, r.settings, { server: r.server, mode: r.mode, extension: r.extension });
   else void openTerminal(r.code, { server: r.server });
 }
 
@@ -262,8 +279,8 @@ export function focusActive() {
 
 /** 清空输入，保留连接方式和画质。 */
 export function resetDraft() {
-  const { preset, mode } = store.get().draft;
-  store.patchDraft({ ...emptyDraft(), preset, mode });
+  const { preset, mode, resolution } = store.get().draft;
+  store.patchDraft({ ...emptyDraft(), preset, mode, resolution });
 }
 
 // ── 关闭窗口 ──
@@ -308,21 +325,9 @@ export async function quitApp() {
 // 而且 WebKit 会把网页挪进它自己的全屏窗口，再加上窗口全屏就成了两个全屏空间
 const WEB_FULLSCREEN = !(api.frame && OS === "mac");
 
-/** 仅观看不占用系统快捷键；保持全屏切换会话时也要重新判断。 */
-export function syncKeyboardLock() {
-  if (!WEB_FULLSCREEN) return;
-  const { sessions, view } = store.get();
-  const active = sessions.find((s) => s.id === view);
-  const allowed = active?.kind === "terminal" || (active?.kind === "desktop" && active.canCaptureKeyboard);
-  pageFullscreen(document).setKeyboardAllowed(allowed);
-}
-
 /** 进入 / 退出全屏（网页全屏 + 键盘锁定 + 窗口全屏）。可以重复调用 */
 export async function applyFullscreen(on: boolean) {
-  if (WEB_FULLSCREEN) {
-    syncKeyboardLock();
-    await pageFullscreen(document).setImmersive(on);
-  }
+  if (WEB_FULLSCREEN) await pageFullscreen(document).setImmersive(on);
   await api.setWindowFullscreen(on).catch(() => {});
 }
 

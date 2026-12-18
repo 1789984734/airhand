@@ -19,10 +19,12 @@ Debian / Ubuntu:
 
 ```bash
 sudo apt install build-essential cmake pkg-config libssl-dev libwebkit2gtk-4.1-dev \
-  libayatana-appindicator3-dev librsvg2-dev libxdo-dev libpulse-dev libpipewire-0.3-dev \
+  libayatana-appindicator3-dev librsvg2-dev libxdo-dev libxkbcommon-dev libpulse-dev libpipewire-0.3-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 ```
+
+Wayland hosts using the desktop portal also need `sudo apt install pipewire gstreamer1.0-pipewire xdg-desktop-portal` at runtime, plus the portal backend for your desktop (e.g. `xdg-desktop-portal-gnome` or `xdg-desktop-portal-kde`). Check `gst-inspect-1.0 pipewiresrc` with `gstreamer1.0-tools` installed. X11 and native wlr capture do not need this plugin. Native keyboard input uses `libxkbcommon0` and `xkb-data`.
 
 ### Server address and certificate fingerprint
 
@@ -83,8 +85,8 @@ The output is under `client/src-tauri/target/release/`:
 ### macOS notes
 
 - For just the .app use `npm run tauri build -- --bundles app`; it is built for the machine's own architecture (arm64 on Apple silicon)
-- The app is signed with a fixed self-signed certificate (`signingIdentity` in `client/src-tauri/tauri.macos.conf.json`), not with an Apple Developer ID and not notarized: a copy downloaded or AirDropped to another Mac won't open ("damaged" / "can't be verified"; right-click → Open doesn't help either), so run `xattr -dr com.apple.quarantine /Applications/Airhand.app` once first. Bundling needs that certificate in your keychain (import the .p12); CI gets it from the `MACOS_SIGN_CERT_BASE64` secret
-- macOS remembers granted permissions by code signature: as long as every build is signed with the same certificate the permissions carry over, while an ad-hoc signature changes with every build, so after such a rebuild remove Airhand in System Settings → Privacy & Security and grant the permissions again. Keep the certificate's .p12 safe: with a new certificate everything has to be granted again
+- The app is only ad-hoc signed, not notarized: a copy downloaded or AirDropped to another Mac won't open ("damaged" / "can't be verified"; right-click → Open doesn't help either), so run `xattr -dr com.apple.quarantine /Applications/Airhand.app` once first
+- macOS remembers granted permissions by code signature, and an ad-hoc signature changes with every build: after rebuilding, remove Airhand in System Settings → Privacy & Security and grant the permissions again. For long-term use, put your own Developer ID in `signingIdentity` in `client/src-tauri/tauri.macos.conf.json`
 - Bundles are signed with the Hardened Runtime, using the entitlements in `client/src-tauri/Entitlements.plist`. Without `com.apple.security.device.audio-input`, macOS denies the microphone silently, without asking
 
 ## Android (APK)
@@ -127,12 +129,3 @@ This produces `android/app/build/outputs/apk/release/Airhand-<version>-release.a
 - **Signing**: with `AIRHAND_KEYSTORE` (plus `AIRHAND_KEYSTORE_PASSWORD`, `AIRHAND_KEY_ALIAS`, `AIRHAND_KEY_PASSWORD`) set, the APK is signed with your key; otherwise with this machine's debug key, which still installs fine. For APKs you hand out and update over time, always use the same key of your own
 - `./gradlew assembleDebug` builds a debug version (package `app.airhand.android.debug`, installable next to the release)
 - A malformed fingerprint fails the build (same rule as the desktop)
-
-## Releases from this fork
-
-This fork publishes its own packages with the release workflow (push a `vX.Y.Z` or `vX.Y.Z-rc.N` tag; see the top of `.github/workflows/release.yml`):
-
-- The packages are built with the **official default relay server address and certificate fingerprint**; a personal relay is never compiled in. To use your own relay, change the server address and fingerprint in the app's settings after installing.
-- **Android** is signed with this fork's own keystore (`ANDROID_KEYSTORE_*` secrets), always the same one, so a new APK installs over the old one and nothing is lost.
-- **macOS** is signed with this fork's own certificate (`MACOS_SIGN_CERT_BASE64` secret), always the same one, so the Screen & System Audio Recording and Accessibility permissions carry over to the new version.
-- **Always build on GitHub, never locally**: once the tag is pushed, the release workflow compiles every platform on GitHub-hosted runners. Don't run `tauri build` / `gradlew assembleRelease` on a development machine, and don't import the signing certificate or its private key into a local keychain. To update a machine, install the matching package from Releases over the old one.

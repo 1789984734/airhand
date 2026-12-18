@@ -267,15 +267,11 @@ export class Popout {
   }
 
   /** 进入 / 退出全屏（网页全屏 + 键盘锁定 + 窗口全屏）。要进入时在这个窗口里的点击里调用 */
-  async setFullscreen(on: boolean, lockKeyboard = true) {
+  async setFullscreen(on: boolean) {
     if (!this.ready || this.closed) return;
     this.fsAt = performance.now();
     this.applyFullscreenFlag(on);
-    if (WEB_FULLSCREEN) {
-      const page = pageFullscreen(this.doc);
-      page.setKeyboardAllowed(lockKeyboard);
-      await page.setImmersive(on);
-    }
+    if (WEB_FULLSCREEN) await pageFullscreen(this.doc).setImmersive(on);
     if (this.closed) return;
     await api.popouts?.setFullscreen(this.label, on).catch(() => {});
     this.fsAt = performance.now();

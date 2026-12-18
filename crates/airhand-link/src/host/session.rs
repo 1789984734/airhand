@@ -167,6 +167,10 @@ pub enum Request {
     ViewOnly(bool),
     /// 让被控端的默认输出静音，不改变声音订阅。仅观看不能使用。
     HostMute(bool),
+    Annotate {
+        generation: u32,
+        action: airhand_proto::session::Annotation,
+    },
     /// 打开 / 关闭控制端的麦克风（见 [`MicSink`]）
     Mic(bool),
     /// 控制端的摄像头：0 拔掉，非零是这次插入的代号。
@@ -177,8 +181,11 @@ pub enum Request {
     },
     /// 打开 / 关闭防窥模式（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
     Privacy(bool),
-    /// 打开 / 关闭挂机：远程控制结束后防窥一直开着（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
-    PrivacyHold(bool),
+    /// 打开 / 关闭本会话的无线扩展屏
+    Extend(bool),
+    /// 切换独立扩展屏方向（true 横屏，false 竖屏）
+    OrientExtension(bool),
+    VirtualDisplay(airhand_proto::session::VirtualDisplaySettings),
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
 }
@@ -268,8 +275,12 @@ pub trait Platform: Send {
     /// 必须能随时取消、不丢东西（等定时器、等通道可以；真正做事放在 [`Platform::event`] 里）
     fn next_event(&mut self) -> impl Future<Output = Self::Event> + Send;
 
-    /// 处理 [`Platform::next_event`] 等到的事。返回错误时会话结束
-    fn event(&mut self, event: Self::Event) -> impl Future<Output = Result<()>> + Send;
+    /// 处理 [`Platform::next_event`] 等到的事。返回错误时会话失败；本机用户停止共享时返回
+    /// `Some`，让会话发 Bye 并正常结束，不等控制端自己断开，也不触发自动重连。
+    fn event(
+        &mut self,
+        event: Self::Event,
+    ) -> impl Future<Output = Result<Option<ByeReason>>> + Send;
 
     /// 视频确认超过期限，控制心跳仍正常也应结束会话，避免永久冻结画面。
     fn video_stalled(&self) -> bool {
@@ -340,11 +351,11 @@ impl<A: Platform, B: Platform> Platform for Either<A, B> {
         }
     }
 
-    async fn event(&mut self, event: Self::Event) -> Result<()> {
+    async fn event(&mut self, event: Self::Event) -> Result<Option<ByeReason>> {
         match (self, event) {
             (Either::Left(a), Either::Left(e)) => a.event(e).await,
             (Either::Right(b), Either::Right(e)) => b.event(e).await,
-            _ => Ok(()),
+            _ => Ok(None),
         }
     }
 
@@ -589,7 +600,12 @@ async fn drive<P: Platform>(
                 out.send(&HostMsg::Bye(reason))?;
                 return Ok(());
             }
-            event = platform.next_event() => platform.event(event).await?,
+            event = platform.next_event() => {
+                if let Some(reason) = platform.event(event).await? {
+                    out.send(&HostMsg::Bye(reason))?;
+                    return Ok(());
+                }
+            }
             e = writer.failed() => return Err(e),
             _ = watchdog.tick() => {
                 if platform.video_stalled() {
@@ -669,12 +685,12 @@ mod tests {
         async fn next_event(&mut self) -> Option<u32> {
             self.events.recv().await
         }
-        async fn event(&mut self, e: Option<u32>) -> Result<()> {
+        async fn event(&mut self, e: Option<u32>) -> Result<Option<ByeReason>> {
             match e {
                 Some(e) => self.log.push(Call::Event(e)),
-                None => std::future::pending().await,
+                None => return Ok(Some(ByeReason::Kicked)),
             }
-            Ok(())
+            Ok(None)
         }
         async fn stop(self) {}
     }
@@ -943,8 +959,16 @@ mod tests {
             },
             ControllerMsg::Clipboard { text: "hi".into() },
             ControllerMsg::Privacy { on: true },
+            ControllerMsg::HostMute { on: true },
+            ControllerMsg::Extend { on: true },
+            ControllerMsg::OrientExtension { landscape: false },
+            ControllerMsg::VirtualDisplay(Default::default()),
             ControllerMsg::Mic { enabled: true },
             ControllerMsg::Camera { generation: 1 },
+            ControllerMsg::Annotate {
+                generation: 1,
+                action: airhand_proto::session::Annotation::Clear,
+            },
             ControllerMsg::Application {
                 id: Some(7),
                 size: None,
@@ -1157,6 +1181,20 @@ mod tests {
         drop(h.confirm.take());
         assert!((&mut h.task).await.unwrap().is_ok());
         assert!(!h.log.take().contains(&Call::Confirmed));
+    }
+
+    #[tokio::test]
+    async fn stopping_sharing_ends_the_session_without_waiting_for_the_controller() {
+        let mut h = session(Admission::Known);
+        h.received().await;
+        // 模拟平台从系统收到停止共享通知，控制端仍连着。
+        drop(h.events);
+        assert!(h.task.await.unwrap().is_ok());
+        let frame = h.control.try_recv().unwrap();
+        assert!(matches!(
+            framing::decode_known(&frame[framing::PREFIX..]).unwrap(),
+            HostMsg::Bye(ByeReason::Kicked)
+        ));
     }
 
     #[tokio::test]

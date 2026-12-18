@@ -20,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BugReport
-import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Gesture
@@ -32,7 +31,6 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Navigation
 import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Remove
@@ -269,14 +267,6 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                         if (paired > 0) pluralStringResource(R.plurals.settings_paired_count, paired, paired) else stringResource(R.string.settings_paired_none),
                         enabled = paired > 0,
                     ) { dialog = "forgetPaired" }
-
-                    SectionTitle(stringResource(R.string.cat_connection))
-                    Toggle(Icons.Outlined.Shield, stringResource(R.string.privacy_default), stringResource(R.string.privacy_default_desc), s.privacy) { v ->
-                        app.updateSettings { it.copy(privacy = v) }
-                    }
-                    Toggle(Icons.Outlined.ContentPaste, stringResource(R.string.clipboard_default), stringResource(R.string.clipboard_default_desc), s.clipboardSync) { v ->
-                        app.updateSettings { it.copy(clipboardSync = v) }
-                    }
                 }
                 SettingsCategory.ABOUT -> {
                     SectionTitle(stringResource(R.string.settings_general))

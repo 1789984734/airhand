@@ -13,8 +13,7 @@
 //!   （固定不变，见 `airhand_proto::signal` 的"固定控制码"）、控制台的"我的设备"（见 [`crate::devices`]），
 //!   Windows 上还有开机自动启动（macOS 上是登录时自动启动的记录，见 [`autostart_default_pending`]），
 //!   托盘菜单、控制台里选的界面语言（`language`，见 [`crate::i18n`]），托盘菜单里切换的结束远程后锁屏（`lock_on_end`）、允许远程终端（`remote_terminal`）、不自动睡眠（`prevent_sleep`，macOS）、远程控制时暂停隔空投送（`pause_awdl`，macOS），
-//!   托盘菜单、控制台里选的更新通道和要不要自动检查更新（`update_channel`、`check_updates`，见 [`crate::update`]），
-//!   控制台自己的显示偏好（`console_*`，见 [`ConsolePrefs`]）。主页背景另存。配置文件位置（见 [`path`]）：
+//!   托盘菜单、控制台里选的更新通道和要不要自动检查更新（`update_channel`、`check_updates`，见 [`crate::update`]）。主页背景和防窥图片另存。配置文件位置（见 [`path`]）：
 //!   * Windows：程序所在目录（安装目录）。为所有用户安装时文件由系统服务里的被控端维护（见 [`crate::winsvc`]），
 //!     托盘进程没有写权限，控制台保存设备时经命名管道交给它写；仅为当前用户安装时（见 `crate::winsvc::user`）
 //!     安装目录在用户自己的目录里，由托盘进程维护；
@@ -45,6 +44,9 @@ use tracing::{error, info, warn};
 use crate::i18n::Lang;
 
 pub mod relays;
+
+#[cfg(target_os = "linux")]
+pub mod wayland;
 
 /// 编译进程序的中转服务器地址 `host:port`（UDP），`config.toml` 里没有设置时使用。
 pub const DEFAULT_SERVER: &str = match option_env!("AIRHAND_SERVER") {
@@ -139,6 +141,28 @@ impl HwEncoderPref {
     }
 }
 
+/// 防窥策略。保留旧版的权限开关：即使同时写了自动开启，禁止也优先。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrivacyPolicy {
+    Disabled,
+    #[default]
+    Manual,
+    Automatic,
+}
+
+impl PrivacyPolicy {
+    fn from_doc(doc: &DocumentMut) -> Self {
+        if doc.get("privacy_mode").and_then(Item::as_bool) == Some(false) {
+            Self::Disabled
+        } else if doc.get("privacy_on_start").and_then(Item::as_bool) == Some(true) {
+            Self::Automatic
+        } else {
+            Self::Manual
+        }
+    }
+}
+
 /// 进程启动时读到的配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -156,11 +180,21 @@ pub struct Settings {
     pub software_cursor: bool,
     /// 新会话是否在控制端播放远程声音，与被控端扬声器静音无关。
     pub play_remote_sound: bool,
-    /// 允许控制端打开防窥模式（`privacy_mode`，Windows 装了虚拟显示器驱动时、macOS 有"辅助功能"权限时有用，
-    /// 见 `host::virtual_display`）。
-    /// 模板里没有它：要禁止时手动写上 `privacy_mode = false`
-    pub privacy_mode: bool,
-    /// 远程控制结束后锁屏（`lock_on_end`，被控端，见 `host::ending`）。模板里没有它：在托盘菜单或设置 → 本机里切换时写入
+    /// Windows 被控端是否接入虚拟 USB 键鼠。关闭时只用 SendInput，不影响手柄和麦克风。
+    #[cfg(windows)]
+    pub usb_keyboard_mouse: bool,
+    /// 防窥权限和连接时的默认行为，运行中以 `host::virtual_display` 为准。
+    pub privacy_policy: PrivacyPolicy,
+    /// Windows：用屏保遮住原桌面，不切换到虚拟显示器。和是否允许防窥是两件事。
+    #[cfg(windows)]
+    pub privacy_saver: bool,
+    /// 仅隐私屏保：只遮屏、允许本机键鼠，远程输入优先使用 USB HID、可回退软件输入。
+    #[cfg(windows)]
+    pub privacy_saver_usb: bool,
+    /// Windows 虚拟显示器的渲染显卡（DXGI 名称）。之后在设置 → 本机里改了以 `host::virtual_display::gpu` 为准
+    #[cfg(windows)]
+    pub virtual_display_gpu: Option<String>,
+    /// 远程控制结束后锁屏（`lock_on_end`，被控端，见 `host::ending`）。模板里没有它：在设置 → 本机里切换时写入
     /// （[`save_lock_on_end`]，马上生效，不用重新启动）
     pub lock_on_end: bool,
     /// 允许远程终端（`remote_terminal`，被控端，见 `host::terminal`）。模板里没有它：在托盘菜单里切换时写入
@@ -183,6 +217,8 @@ pub struct Settings {
     pub update_channel: crate::update::Channel,
     /// 自动检查更新（`check_updates`）。同上
     pub check_updates: bool,
+    #[cfg(target_os = "linux")]
+    pub wayland_mode: wayland::Mode,
     /// Linux 硬件编码后端偏好（`hw_encoder`，模板里没有它：默认 `"auto"`）
     #[cfg(target_os = "linux")]
     pub hw_encoder: HwEncoderPref,
@@ -203,7 +239,15 @@ impl Default for Settings {
             theme: crate::theme::Theme::default(),
             software_cursor: false,
             play_remote_sound: true,
-            privacy_mode: true,
+            #[cfg(windows)]
+            usb_keyboard_mouse: true,
+            privacy_policy: PrivacyPolicy::Manual,
+            #[cfg(windows)]
+            privacy_saver: crate::host::virtual_display::saver::supported(),
+            #[cfg(windows)]
+            privacy_saver_usb: true,
+            #[cfg(windows)]
+            virtual_display_gpu: None,
             lock_on_end: false,
             remote_terminal: true,
             host_view_only: false,
@@ -212,6 +256,8 @@ impl Default for Settings {
             pause_awdl: false,
             update_channel: crate::update::Channel::Stable,
             check_updates: true,
+            #[cfg(target_os = "linux")]
+            wayland_mode: wayland::Mode::default(),
             #[cfg(target_os = "linux")]
             hw_encoder: HwEncoderPref::Auto,
             #[cfg(target_os = "linux")]
@@ -270,7 +316,7 @@ pub fn path() -> Option<PathBuf> {
 
 #[cfg(test)]
 thread_local! {
-    static TEST_PATH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static TEST_PATH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 /// 测试结束时让 [`keep_file`] 的线程退出
 #[cfg(test)]
@@ -329,8 +375,24 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(v) = doc.get("autostart").and_then(|v| v.as_bool()) {
         s.autostart = v;
     }
-    if let Some(v) = doc.get("privacy_mode").and_then(|v| v.as_bool()) {
-        s.privacy_mode = v;
+    #[cfg(windows)]
+    if let Some(v) = doc.get("usb_keyboard_mouse").and_then(Item::as_bool) {
+        s.usb_keyboard_mouse = v;
+    }
+    s.privacy_policy = PrivacyPolicy::from_doc(&doc);
+    #[cfg(windows)]
+    if let Some(v) = doc.get("privacy_saver").and_then(Item::as_bool) {
+        s.privacy_saver = v;
+    }
+    #[cfg(windows)]
+    if let Some(v) = doc.get("privacy_saver_usb").and_then(Item::as_bool) {
+        s.privacy_saver_usb = v;
+    }
+    #[cfg(windows)]
+    if let Some(v) = doc.get("virtual_display_gpu").and_then(Item::as_str)
+        && !v.trim().is_empty()
+    {
+        s.virtual_display_gpu = Some(v.trim().to_string());
     }
     if let Some(v) = doc.get("lock_on_end").and_then(|v| v.as_bool()) {
         s.lock_on_end = v;
@@ -384,6 +446,7 @@ fn parse(text: &str) -> Result<Settings> {
     }
     #[cfg(target_os = "linux")]
     {
+        s.wayland_mode = wayland::Mode::read(&doc);
         if let Some(v) = doc.get("hw_encoder").and_then(|v| v.as_str()) {
             match HwEncoderPref::parse(v) {
                 Some(p) => s.hw_encoder = p,
@@ -835,9 +898,9 @@ fn last() -> MutexGuard<'static, Option<String>> {
     LAST.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// 按模板（默认配置）生成配置文件的内容。`before` 是文件被删掉之前的内容：只能手动改的设置（`privacy_mode`）回到默认，
-/// 界面里改的设置和状态接着用——服务器地址和指纹、开机自动启动（Windows）、选过的界面语言、控制台的显示偏好、
-/// 结束远程后锁屏、不自动睡眠、远程控制时暂停隔空投送、本机的控制码、我的设备。只搬值，模板里的说明和顺序不动
+/// 按模板（默认配置）生成配置文件的内容。`before` 是文件被删掉之前的内容：
+/// 界面里改的设置和状态接着用——服务器地址和指纹、开机自动启动（Windows）、选过的界面语言、防窥策略、结束远程后锁屏、不自动睡眠、
+/// 远程控制时暂停隔空投送、本机的控制码、我的设备。只搬值，模板里的说明和顺序不动
 fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     let mut doc: DocumentMut = template().parse()?;
     let Some(old) = before.and_then(|t| t.parse::<DocumentMut>().ok()) else {
@@ -881,6 +944,10 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("play_remote_sound").and_then(Item::as_bool) {
         put_play_remote_sound(&mut doc, on);
     }
+    #[cfg(windows)]
+    if let Some(on) = old.get("usb_keyboard_mouse").and_then(Item::as_bool) {
+        put_usb_keyboard_mouse(&mut doc, on);
+    }
     if let Some(on) = old.get("lock_on_end").and_then(Item::as_bool) {
         put_lock_on_end(&mut doc, on);
     }
@@ -889,6 +956,21 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     }
     if let Some(on) = old.get("host_view_only").and_then(Item::as_bool) {
         put_host_view_only(&mut doc, on);
+    }
+    if old.contains_key("privacy_mode") || old.contains_key("privacy_on_start") {
+        put_privacy_policy(&mut doc, PrivacyPolicy::from_doc(&old));
+    }
+    #[cfg(windows)]
+    if let Some(on) = old.get("privacy_saver").and_then(Item::as_bool) {
+        put_privacy_saver(&mut doc, on);
+    }
+    #[cfg(windows)]
+    if let Some(on) = old.get("privacy_saver_usb").and_then(Item::as_bool) {
+        put_privacy_saver_usb(&mut doc, on);
+    }
+    #[cfg(windows)]
+    if let Some(gpu) = old.get("virtual_display_gpu").and_then(Item::as_str) {
+        put_virtual_display_gpu(&mut doc, gpu.trim());
     }
     if let Some(on) = old.get("prevent_sleep").and_then(Item::as_bool) {
         put_prevent_sleep(&mut doc, on);
@@ -906,13 +988,11 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("check_updates").and_then(Item::as_bool) {
         put_check_updates(&mut doc, on);
     }
-    // 控制台的显示偏好：之前在控制台里改过才带上（文件里没有这几项、或者都是默认值时不用写）
-    let prefs = console_prefs_of(&old);
-    if prefs != ConsolePrefs::default() {
-        put_console_prefs(&mut doc, &prefs);
-    }
     #[cfg(target_os = "linux")]
     {
+        if old.contains_key("wayland_mode") {
+            wayland::Mode::read(&old).write(&mut doc);
+        }
         if let Some(v) = old
             .get("hw_encoder")
             .and_then(Item::as_str)
@@ -1238,6 +1318,109 @@ fn put_play_remote_sound(doc: &mut DocumentMut, on: bool) {
     });
 }
 
+#[cfg(windows)]
+pub fn save_usb_keyboard_mouse(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_usb_keyboard_mouse(doc, on);
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn put_usb_keyboard_mouse(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "usb_keyboard_mouse", toml_edit::value(on), || {
+        tr!(
+            "# Windows 被控端优先使用 USB HID 键鼠（默认开启）。关闭后不接入虚拟键鼠，只用 SendInput\n",
+            "# Prefer USB HID keyboard and mouse on Windows hosts (on by default). Turn off to use SendInput without attaching a virtual keyboard and mouse\n"
+        )
+    });
+}
+
+/// 虚拟显示器选卡：空字符串是自动选择，`default` 交给驱动，其他值是 DXGI 显卡名称。
+#[cfg(windows)]
+pub fn save_virtual_display_gpu(gpu: &str) -> Result<()> {
+    edit(|doc| {
+        put_virtual_display_gpu(doc, gpu);
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn put_virtual_display_gpu(doc: &mut DocumentMut, gpu: &str) {
+    if gpu.is_empty() {
+        remove_setting(doc, "virtual_display_gpu");
+    } else {
+        put_setting(doc, "virtual_display_gpu", toml_edit::value(gpu), || {
+            tr!(
+                "# 虚拟显示器的渲染显卡（设置 → 本机）：DXGI 完整名称，\"default\" 交给驱动，删掉这一项自动选择\n",
+                "# Virtual display GPU (Settings → This device): full DXGI name, \"default\" for the driver's choice. Delete this line for automatic selection\n"
+            )
+        });
+    }
+}
+
+/// 同一次写入更新权限和自动开启，改防窥方式不经过这里。
+#[cfg(any(windows, target_os = "macos"))]
+pub fn save_privacy_policy(policy: PrivacyPolicy) -> Result<()> {
+    edit(|doc| {
+        put_privacy_policy(doc, policy);
+        Ok(())
+    })
+}
+
+fn put_privacy_policy(doc: &mut DocumentMut, policy: PrivacyPolicy) {
+    let allowed = policy != PrivacyPolicy::Disabled;
+    let automatic = policy == PrivacyPolicy::Automatic;
+    put_setting(doc, "privacy_mode", toml_edit::value(allowed), || {
+        tr!(
+            "# 允许防窥模式（设置 → 本机）。false 同时禁止手动和自动开启\n",
+            "# Allow privacy mode (Settings → This device). false blocks both manual and automatic activation\n"
+        )
+    });
+    put_setting(doc, "privacy_on_start", toml_edit::value(automatic), || {
+        tr!(
+            "# 每次开始远程桌面控制时自动尝试开启防窥，默认关闭\n",
+            "# Try to start privacy mode when remote desktop control begins. Off by default\n"
+        )
+    });
+}
+
+#[cfg(windows)]
+pub fn save_privacy_saver(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_privacy_saver(doc, on);
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn put_privacy_saver(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "privacy_saver", toml_edit::value(on), || {
+        tr!(
+            "# Windows 防窥方式：true 隐私屏保（Windows 10 2004 起默认），false 物理屏幕隔离（虚拟显示器）\n",
+            "# Windows privacy method: true for the privacy screen (default since Windows 10 2004), false for physical display isolation\n"
+        )
+    });
+}
+
+#[cfg(windows)]
+pub fn save_privacy_saver_usb(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_privacy_saver_usb(doc, on);
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn put_privacy_saver_usb(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "privacy_saver_usb", toml_edit::value(on), || {
+        tr!(
+            "# 隐私屏保允许本机键鼠（默认开启）。远程输入优先使用 USB HID，可回退软件输入\n",
+            "# Allow local input with the privacy screen (on by default). Remote input prefers USB HID and can fall back to software input\n"
+        )
+    });
+}
+
 /// 保存"结束远程后锁屏"（托盘菜单或主窗口的设置里切换的）
 pub fn save_lock_on_end(on: bool) -> Result<()> {
     edit(|doc| {
@@ -1415,162 +1598,6 @@ fn vaapi_device_note() -> String {
     tr!(
         "# Linux VA-API 指定渲染节点（如 \"/dev/dri/renderD128\"），修改后需重启 Airhand\n",
         "# Linux VA-API render node override (e.g. \"/dev/dri/renderD128\"; restart Airhand after changing)\n"
-    )
-}
-
-/// 控制台自己的显示偏好（这台电脑怎么显示，和对方无关）：画面增强、本地光标、滚屏方式、全屏悬浮条位置，以及新连接一开始
-/// 要不要对方开防窥模式、同不同步剪贴板。
-///
-/// 桌面版的控制台窗口不保存任何网页数据（隐私模式、临时的数据目录，见 `crate::ephemeral`），localStorage 存不住，
-/// 所以记在 config.toml 里：控制台里切换时写入（[`save_console_prefs`]），打开控制台时读出（[`console_prefs`]）。
-/// 网页版控制台没有这个文件，记在浏览器的 localStorage 里
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConsolePrefs {
-    /// 画面增强：`"off"`（默认）、`"low"`、`"medium"`、`"high"`
-    pub enhance: String,
-    /// 画面里有光标时显不显示本机的光标（默认显示）
-    pub local_cursor: bool,
-    /// 滚屏方式：`"auto"`（默认）、`"bar"`、`"edge"`
-    pub scroll_style: String,
-    /// 新连接一开始要不要对方开防窥模式（默认不开）
-    pub privacy_default: bool,
-    /// 新连接一开始同不同步剪贴板（默认同步）
-    pub clipboard_sync: bool,
-    /// 全屏时悬浮条从哪条屏幕边缘唤出：`"top"`（默认）、`"bottom"`、`"left"`、`"right"`
-    pub toolbar_edge: String,
-}
-
-/// 画面增强的取值（和 `client/src/lib/enhance.ts` 的 `ENHANCE_LEVELS` 相同）
-const ENHANCE_LEVELS: [&str; 4] = ["off", "low", "medium", "high"];
-/// 滚屏方式的取值（和 `client/src/lib/scroll-style.ts` 的 `SCROLL_STYLES` 相同）
-const SCROLL_STYLES: [&str; 3] = ["auto", "bar", "edge"];
-/// 全屏悬浮条停靠的边缘（和 `client/src/lib/toolbar.ts` 的 `TOOLBAR_EDGES` 相同）
-const TOOLBAR_EDGES: [&str; 4] = ["top", "bottom", "left", "right"];
-
-impl Default for ConsolePrefs {
-    fn default() -> Self {
-        Self {
-            enhance: ENHANCE_LEVELS[0].to_string(),
-            local_cursor: true,
-            scroll_style: SCROLL_STYLES[0].to_string(),
-            privacy_default: false,
-            clipboard_sync: true,
-            toolbar_edge: TOOLBAR_EDGES[0].to_string(),
-        }
-    }
-}
-
-impl ConsolePrefs {
-    /// 不认识的取值换成默认的（手动改过的配置文件，或者比这里新的控制台）
-    fn normalized(mut self) -> Self {
-        let d = Self::default();
-        if !ENHANCE_LEVELS.contains(&self.enhance.as_str()) {
-            warn!(
-                "config.toml: unknown console_enhance {:?}, using the default",
-                self.enhance
-            );
-            self.enhance = d.enhance;
-        }
-        if !SCROLL_STYLES.contains(&self.scroll_style.as_str()) {
-            warn!(
-                "config.toml: unknown console_scroll_style {:?}, using the default",
-                self.scroll_style
-            );
-            self.scroll_style = d.scroll_style;
-        }
-        if !TOOLBAR_EDGES.contains(&self.toolbar_edge.as_str()) {
-            warn!(
-                "config.toml: unknown console_toolbar_edge {:?}, using the default",
-                self.toolbar_edge
-            );
-            self.toolbar_edge = d.toolbar_edge;
-        }
-        self
-    }
-}
-
-/// 控制台的显示偏好（见 [`ConsolePrefs`]）。每次都读现在的配置文件：托盘进程可能已经运行了很久，
-/// 进程启动时读到的 [`settings`] 里没有这些
-pub fn console_prefs() -> ConsolePrefs {
-    read_text()
-        .and_then(|text| text.parse::<DocumentMut>().ok())
-        .map(|doc| console_prefs_of(&doc))
-        .unwrap_or_default()
-}
-
-/// 文件里记着的显示偏好（没有的项用默认的）
-fn console_prefs_of(doc: &DocumentMut) -> ConsolePrefs {
-    let mut p = ConsolePrefs::default();
-    if let Some(v) = doc.get("console_enhance").and_then(|v| v.as_str()) {
-        p.enhance = v.to_string();
-    }
-    if let Some(v) = doc.get("console_local_cursor").and_then(|v| v.as_bool()) {
-        p.local_cursor = v;
-    }
-    if let Some(v) = doc.get("console_scroll_style").and_then(|v| v.as_str()) {
-        p.scroll_style = v.to_string();
-    }
-    if let Some(v) = doc.get("console_privacy_default").and_then(|v| v.as_bool()) {
-        p.privacy_default = v;
-    }
-    if let Some(v) = doc.get("console_clipboard_sync").and_then(|v| v.as_bool()) {
-        p.clipboard_sync = v;
-    }
-    if let Some(v) = doc.get("console_toolbar_edge").and_then(|v| v.as_str()) {
-        p.toolbar_edge = v.to_string();
-    }
-    p.normalized()
-}
-
-/// 保存控制台的显示偏好（控制台里切换的）。Windows 安装版：配置文件由服务里的被控端维护，
-/// 经命名管道交给它写（见 `winsvc::ipc` 的 `ToAgent::SetConsolePrefs`）
-pub fn save_console_prefs(prefs: &ConsolePrefs) -> Result<()> {
-    let prefs = prefs.clone().normalized();
-    edit(|doc| {
-        put_console_prefs(doc, &prefs);
-        Ok(())
-    })
-}
-
-/// 写入 `console_*`（模板里没有：加上时带一段说明，六项写在一起）
-fn put_console_prefs(doc: &mut DocumentMut, p: &ConsolePrefs) {
-    put_setting(
-        doc,
-        "console_enhance",
-        toml_edit::value(p.enhance.as_str()),
-        console_prefs_note,
-    );
-    for (key, value) in [
-        ("console_local_cursor", toml_edit::value(p.local_cursor)),
-        (
-            "console_scroll_style",
-            toml_edit::value(p.scroll_style.as_str()),
-        ),
-        (
-            "console_privacy_default",
-            toml_edit::value(p.privacy_default),
-        ),
-        ("console_clipboard_sync", toml_edit::value(p.clipboard_sync)),
-        (
-            "console_toolbar_edge",
-            toml_edit::value(p.toolbar_edge.as_str()),
-        ),
-    ] {
-        // 新加的紧跟在上一项后面（说明只在第一项上面写一次，中间也不空行）；已经有的只改值
-        let fresh = doc.get(key).is_none();
-        put_setting(doc, key, value, || String::new());
-        if fresh && let Some(mut k) = doc.as_table_mut().key_mut(key) {
-            k.leaf_decor_mut().set_prefix("");
-        }
-    }
-}
-
-/// `console_*` 前面的说明
-fn console_prefs_note() -> String {
-    tr!(
-        "# 控制台自己的显示偏好（这台电脑怎么显示，和对方无关），在控制台的显示方式菜单、设置里切换时记下：\n# console_enhance 画面增强：\"off\"（默认）、\"low\"、\"medium\"、\"high\"；console_local_cursor：画面里有光标时显不显示本机的光标（默认显示）；\n# console_scroll_style 滚屏方式：\"auto\"（默认）、\"bar\"、\"edge\"；console_privacy_default、console_clipboard_sync：新连接一开始要不要对方开防窥模式（默认不开）、同不同步剪贴板（默认同步）；console_toolbar_edge：全屏时悬浮条从哪条屏幕边缘唤出（\"top\" 默认、\"bottom\"、\"left\"、\"right\"）\n",
-        "# The console's own display preferences (how this computer shows the picture; nothing to do with the other side), saved when you switch them in the console's display menu or settings:\n# console_enhance picture enhancement: \"off\" (the default), \"low\", \"medium\", \"high\"; console_local_cursor: whether to show the local cursor when the picture has one (shown by default);\n# console_scroll_style scrolling: \"auto\" (the default), \"bar\", \"edge\"; console_privacy_default, console_clipboard_sync: whether new connections start with privacy mode on (off by default) and clipboard sync on (on by default); console_toolbar_edge: which screen edge the fullscreen toolbar comes from (\"top\" by default, \"bottom\", \"left\", \"right\")\n"
     )
 }
 
@@ -1825,6 +1852,8 @@ fn put_paired(doc: &mut DocumentMut, list: &[Paired]) {
             .decor_mut()
             .set_prefix(format!("\n{}", paired_comment()));
     }
+    #[cfg(target_os = "linux")]
+    wayland::keep_grants(doc, &mut arr);
     doc.remove("paired");
     if !arr.is_empty() {
         doc.insert("paired", Item::ArrayOfTables(arr));
@@ -2161,6 +2190,111 @@ mod tests {
         assert_eq!(parse(foreign).unwrap().code(), None);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn usb_keyboard_mouse_defaults_on_and_is_independent_of_privacy() {
+        assert!(parse(&template()).unwrap().usb_keyboard_mouse);
+        let invalid = parse("usb_keyboard_mouse = 'false'").unwrap();
+        assert!(invalid.usb_keyboard_mouse);
+        let mut doc = regenerate(None).unwrap();
+        put_privacy_saver_usb(&mut doc, true);
+        for on in [false, true] {
+            put_usb_keyboard_mouse(&mut doc, on);
+            let text = doc.to_string();
+            assert_eq!(text.matches("usb_keyboard_mouse = ").count(), 1);
+            assert_eq!(parse(&text).unwrap().usb_keyboard_mouse, on);
+            doc = regenerate(Some(&text)).unwrap();
+            let saved = parse(&doc.to_string()).unwrap();
+            assert_eq!(saved.usb_keyboard_mouse, on);
+            assert!(saved.privacy_saver_usb);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn virtual_display_gpu_is_optional() {
+        assert_eq!(parse(&template()).unwrap().virtual_display_gpu, None);
+        assert_eq!(
+            parse("virtual_display_gpu = '  '")
+                .unwrap()
+                .virtual_display_gpu,
+            None
+        );
+        let s = parse("virtual_display_gpu = '  NVIDIA GeForce RTX 4080  '").unwrap();
+        assert_eq!(
+            s.virtual_display_gpu.as_deref(),
+            Some("NVIDIA GeForce RTX 4080")
+        );
+
+        let mut doc = regenerate(None).unwrap();
+        put_virtual_display_gpu(&mut doc, "NVIDIA GeForce RTX 4080");
+        let text = doc.to_string();
+        assert_eq!(parse(&text).unwrap(), s);
+        let mut doc = regenerate(Some(&text)).unwrap();
+        assert_eq!(parse(&doc.to_string()).unwrap(), s);
+        put_virtual_display_gpu(&mut doc, "default");
+        assert_eq!(doc["virtual_display_gpu"].as_str(), Some("default"));
+        put_virtual_display_gpu(&mut doc, "");
+        assert_eq!(doc.to_string(), template());
+    }
+
+    #[test]
+    fn privacy_policy_preserves_the_old_permission_and_defaults_to_manual() {
+        use PrivacyPolicy::*;
+        let policy = |s: &str| parse(s).unwrap().privacy_policy;
+        assert_eq!(policy(&template()), Manual);
+        assert_eq!(policy("privacy_mode = true"), Manual);
+        assert_eq!(policy("privacy_mode = false"), Disabled);
+        assert_eq!(policy("privacy_on_start = true"), Automatic);
+        assert_eq!(policy("privacy_on_start = 'true'"), Manual);
+        let conflict = "privacy_mode = false\nprivacy_on_start = true\n[code]\n";
+        assert_eq!(policy(conflict), Disabled);
+        assert_eq!(
+            policy(&regenerate(Some(conflict)).unwrap().to_string()),
+            Disabled
+        );
+
+        let mut doc = regenerate(None).unwrap();
+        for p in [Automatic, Disabled, Manual] {
+            put_privacy_policy(&mut doc, p);
+            let text = doc.to_string();
+            assert_eq!(text.matches("privacy_mode = ").count(), 1);
+            assert_eq!(text.matches("privacy_on_start = ").count(), 1);
+            assert_eq!(policy(&text), p);
+            assert_eq!(policy(&regenerate(Some(&text)).unwrap().to_string()), p);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn privacy_method_does_not_grant_permission() {
+        let defaults = parse(&template()).unwrap();
+        assert_eq!(
+            defaults.privacy_saver,
+            crate::sysinfo::windows_build() >= 19041
+        );
+        assert!(defaults.privacy_saver_usb);
+        let invalid = parse("privacy_saver_usb = 'false'").unwrap();
+        assert!(invalid.privacy_saver_usb);
+        let mut doc: DocumentMut = "privacy_mode = false\n[code]\n".parse().unwrap();
+        put_privacy_saver(&mut doc, true);
+        put_privacy_saver_usb(&mut doc, true);
+        let text = doc.to_string();
+        let settings = parse(&text).unwrap();
+        assert_eq!(settings.privacy_policy, PrivacyPolicy::Disabled);
+        assert!(settings.privacy_saver);
+        let again = regenerate(Some(&text)).unwrap();
+        assert!(parse(&again.to_string()).unwrap().privacy_saver);
+        put_privacy_saver(&mut doc, false);
+        let again = regenerate(Some(&doc.to_string())).unwrap();
+        let settings = parse(&again.to_string()).unwrap();
+        assert_eq!(settings.privacy_policy, PrivacyPolicy::Disabled);
+        assert!(!settings.privacy_saver);
+        assert!(settings.privacy_saver_usb);
+        put_privacy_saver_usb(&mut doc, false);
+        assert!(!parse(&doc.to_string()).unwrap().privacy_saver_usb);
+    }
+
     /// 远程控制结束后默认不锁屏（模板里没有这一项）；在设置里打开时记下，带一段说明，之后只改值；
     /// 文件被删掉重新生成时接着用
     #[test]
@@ -2199,65 +2333,6 @@ mod tests {
         assert!(parse(&again.to_string()).unwrap().host_view_only);
         put_host_view_only(&mut doc, false);
         assert!(!parse(&doc.to_string()).unwrap().host_view_only);
-    }
-
-    /// 控制台的显示偏好（画面增强、本地光标、滚屏方式、全屏悬浮条位置、新连接默认的防窥模式 / 剪贴板同步）：模板里没有，
-    /// 在控制台里切换时记下，六项写在一起、带一段说明，之后只改值；文件被删掉重新生成时接着用；
-    /// 不认识的取值按默认的来
-    #[test]
-    fn console_prefs_are_saved() {
-        let tpl = template();
-        assert!(!tpl.contains("console_enhance"));
-        assert_eq!(
-            console_prefs_of(&tpl.parse().unwrap()),
-            ConsolePrefs::default()
-        );
-
-        let prefs = ConsolePrefs {
-            enhance: "high".into(),
-            local_cursor: false,
-            scroll_style: "edge".into(),
-            privacy_default: true,
-            clipboard_sync: false,
-            toolbar_edge: "bottom".into(),
-        };
-        let mut doc: DocumentMut = tpl.parse().unwrap();
-        put_console_prefs(&mut doc, &prefs);
-        let text = doc.to_string();
-        let note = console_prefs_note();
-        let note = note.lines().next().unwrap();
-        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("missing {s:?}"));
-        assert!(at(note) < at("console_enhance = \"high\""));
-        assert!(
-            text.contains(
-                "console_enhance = \"high\"\nconsole_local_cursor = false\nconsole_scroll_style = \"edge\"\nconsole_privacy_default = true\nconsole_clipboard_sync = false\nconsole_toolbar_edge = \"bottom\"\n"
-            ),
-            "unexpected layout:\n{text}"
-        );
-        assert!(at("console_clipboard_sync = false") < at("[code]"));
-        assert_eq!(console_prefs_of(&text.parse().unwrap()), prefs);
-
-        // 再保存一次：只改值，说明只有一份
-        let changed = ConsolePrefs {
-            enhance: "low".into(),
-            ..prefs.clone()
-        };
-        let mut doc: DocumentMut = text.parse().unwrap();
-        put_console_prefs(&mut doc, &changed);
-        let text = doc.to_string();
-        assert_eq!(text.matches(note).count(), 1);
-        assert_eq!(text.matches("console_enhance = ").count(), 1);
-        assert_eq!(console_prefs_of(&text.parse().unwrap()), changed);
-
-        let again = regenerate(Some(&text)).unwrap().to_string();
-        assert_eq!(console_prefs_of(&again.parse().unwrap()), changed);
-
-        // 不认识的取值（手动改的、或者以后的控制台新加的）：按默认的来
-        let unknown: DocumentMut =
-            "console_enhance = \"ultra\"\nconsole_scroll_style = \"warp\"\nconsole_local_cursor = \"yes\"\n"
-                .parse()
-                .unwrap();
-        assert_eq!(console_prefs_of(&unknown), ConsolePrefs::default());
     }
 
     /// 远程终端默认允许（模板里没有这一项）；在托盘里关掉时记下，带一段说明；文件被删掉重新生成时接着用。
@@ -2405,7 +2480,12 @@ mod tests {
             quality: None,
             mouse: None,
             swap_ctrl_command: false,
-            auto_privacy: None,
+            auto_privacy: true,
+            view_style: Some(crate::devices::ViewStyle::Native { percent: 75 }),
+            virtual_display: Some(airhand_proto::session::VirtualDisplaySettings {
+                scale: 125,
+                ..Default::default()
+            }),
             host_key: None,
         }
     }

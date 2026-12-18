@@ -5,10 +5,9 @@
 // 剪贴板由 Rust 同步这台电脑的。
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getCurrentWindow, Window as TauriWindow } from "@tauri-apps/api/window";
+import { currentMonitor, getCurrentWindow, Window as TauriWindow } from "@tauri-apps/api/window";
 import type {
   Backend,
-  ConsolePrefs,
   HostState,
   LocalHost,
   PopoutFrames,
@@ -34,6 +33,11 @@ function windowFrame(): WindowFrame {
   const w = getCurrentWindow();
   return {
     visibilityWindow: async (label) => label ? TauriWindow.getByLabel(label) : w,
+    monitorSize: async () => {
+      const monitor = await currentMonitor();
+      return monitor && { width: monitor.size.width, height: monitor.size.height };
+    },
+    onMoved: (cb) => unlistenLater(w.onMoved(() => cb())),
     minimize: () => w.minimize(),
     toggleMaximize: () => w.toggleMaximize(),
     isMaximized: () => w.isMaximized(),
@@ -88,14 +92,9 @@ const serverSettings: ServerSettings = {
 const host: LocalHost = {
   state: () => invoke<HostState>("host_state"),
   readTerminal: (number, offset) => invoke<TerminalChunk | null>("read_terminal", { number, offset }),
+  virtualDisplayGpus: () => invoke<string[]>("virtual_display_gpus"),
   onChanged: (cb) => unlistenLater(listen<HostState>("host-changed", (e) => cb(e.payload))),
   run: (action) => invoke<void>("app_action", { action }),
-};
-
-/** 控制台自己的显示偏好（见 src-tauri/src/config.rs 的 ConsolePrefs）：控制台的 WebView 不保存网页数据，记在 config.toml 里 */
-const consolePrefs = {
-  load: () => invoke<ConsolePrefs>("console_prefs"),
-  save: (prefs: ConsolePrefs) => invoke<void>("set_console_prefs", { prefs }),
 };
 
 class DesktopConsole extends ConsoleLink implements Backend {
@@ -105,7 +104,6 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly updates = updates;
   readonly serverSettings = serverSettings;
   readonly host = host;
-  readonly consolePrefs = consolePrefs;
 
   constructor() {
     super(() => invoke<string>("console_url"));

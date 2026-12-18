@@ -103,6 +103,7 @@ import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
 import app.airhand.android.core.Codec
+import app.airhand.android.core.ExtensionState
 import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.PrivacyState
@@ -119,6 +120,7 @@ import app.airhand.android.ui.QualityControls
 import app.airhand.android.ui.ToggleRow
 import app.airhand.android.ui.phone.wheelModeDesc
 import app.airhand.android.ui.phone.wheelModeName
+import app.airhand.android.ui.screenResolution
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.delay
@@ -179,6 +181,10 @@ fun PhoneSession(
     val quality by session.quality.collectAsState()
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
+    val privacyDeclined by session.privacyDeclined.collectAsState()
+    val extendedDisplay by session.extensionDisplay.collectAsState()
+    val virtual by session.virtualDisplay.collectAsState()
+    val extension = extendedDisplay?.state
     val phase by session.phase.collectAsState()
     val access by session.access.collectAsState()
     // 连上之后以对方报告的平台为准
@@ -195,9 +201,30 @@ fun PhoneSession(
     var confirmExit by remember { mutableStateOf(false) }
     var dismissed by remember { mutableStateOf(setOf<String>()) }
     // 防窥模式没能打开：菜单关着时也要让用户知道（关掉提示之后再失败一次时重新显示）
-    LaunchedEffect(privacy) { if (privacy != PrivacyState.FAILED) dismissed = dismissed - PRIVACY_NOTICE }
+    LaunchedEffect(privacy, privacyDetail) { dismissed = dismissed - PRIVACY_NOTICE }
     LaunchedEffect(failedDecoder) {
         if (failedDecoder == null) dismissed = dismissed.filterNot { it.startsWith("decoder:") }.toSet()
+    }
+    LaunchedEffect(extension) {
+        if (extension == ExtensionState.ON) view.fit()
+    }
+    virtual?.takeIf { it.editable && it.size.follow && phase == RemoteSession.Phase.Live }?.let { display ->
+        val local = screenResolution().copy(follow = true)
+        LaunchedEffect(display, local) {
+            if (local.valid && local != display.size) {
+                delay(250)
+                session.configureVirtualDisplay(local, display.scale)
+            }
+        }
+    }
+    extendedDisplay?.takeIf { it.canRotate && it.size.follow && phase == RemoteSession.Phase.Live }?.let { display ->
+        val screen = screenResolution()
+        LaunchedEffect(display, screen) {
+            if (screen.width != screen.height && display.size.landscape != screen.landscape) {
+                delay(250)
+                if (session.extension?.follow == true) session.orientExtension(screen.landscape)
+            }
+        }
     }
     val gm = gestureMode(mode, os, touch)
     val tipKey = gm.name.lowercase()
@@ -215,9 +242,13 @@ fun PhoneSession(
     val currentDisplay by session.currentDisplay.collectAsState()
     val mouseLock by session.mouseLock.collectAsState()
     LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
-    LaunchedEffect(cursor) { view.setCursor(cursor) }
+    LaunchedEffect(cursor, extension, settings.localCursor) {
+        // 扩展屏里始终带着电脑的真实指针。手机不再叠加上次触摸位置的指针，外接鼠标的系统指针也仍然隐藏。
+        val extended = extension == ExtensionState.ON
+        view.localCursor = !extended && settings.localCursor
+        view.setCursor(if (extended) cursor.copy(inFrame = true) else cursor)
+    }
     LaunchedEffect(mouseLock) { view.mouseLock = mouseLock }
-    LaunchedEffect(settings.localCursor) { view.localCursor = settings.localCursor }
     LaunchedEffect(settings.reverseWheel, settings.wheelSpeed, settings.wheelMode, settings.smoothWheel) {
         view.setWheel(settings.reverseWheel, settings.wheelSpeed, settings.wheelMode, settings.smoothWheel)
     }
@@ -314,7 +345,16 @@ fun PhoneSession(
                     "decoder:${it.wire}" to if (it == quality.codec) ctx.getString(R.string.decoder_failed, it.label)
                     else ctx.getString(R.string.decoder_fallback, it.label, quality.codec.label)
                 },
-                (PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")).takeIf { privacy == PrivacyState.FAILED },
+                when {
+                    privacy == PrivacyState.SCREEN_ONLY -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_screen_only)
+                    privacy == PrivacyState.FAILED -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")
+                    privacyDeclined && privacy == PrivacyState.NOT_ALLOWED -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_not_allowed)
+                    privacyDeclined && privacy == PrivacyState.OFF -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_not_started)
+                    // 只有自动开启或重连时尝试过才带原因，单纯没装驱动不打扰。
+                    privacy == PrivacyState.UNAVAILABLE && (privacyDeclined || privacyDetail != null) ->
+                        PRIVACY_NOTICE to ctx.getString(if (os == OsKind.MAC) R.string.privacy_unavailable_mac else R.string.privacy_unavailable)
+                    else -> null
+                },
             ).filter { it.first !in dismissed }
         if (editor == null) {
             Column(
@@ -574,6 +614,8 @@ private fun QuickControls(
     val hostOs by session.hostOs.collectAsState()
     val safety by session.safety.collectAsState()
     val privacy by session.privacyState.collectAsState()
+    val extension by session.extensionDisplay.collectAsState()
+    val rotateFromLandscape = extension?.takeIf { it.canRotate }?.size?.landscape ?: landscape
     val access by session.access.collectAsState()
 
     Row(Modifier.padding(start = 16.dp, top = 18.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -581,7 +623,6 @@ private fun QuickControls(
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(name.ifBlank { Code.format(session.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            // 安全码：对方显示的是同一个（电脑在托盘里，手机在"共享本机"页），不一样就是中间有人
             safety?.let {
                 Text(
                     stringResource(R.string.session_safety, it),
@@ -593,6 +634,7 @@ private fun QuickControls(
     }
     val stream = listOfNotNull(
         if (access.viewOnly && access.locked == null) stringResource(R.string.view_only) else null,
+        if (session.extension != null) stringResource(R.string.extension_mode) else null,
         encoder?.codec?.label,
         (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
         stats?.let { "${it.fps.roundToInt()} fps" },
@@ -637,8 +679,8 @@ private fun QuickControls(
             active = audioOn,
         ) { session.setAudio(!audioOn) }
         Action(
-            if (landscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
-            stringResource(if (landscape) R.string.menu_to_portrait else R.string.menu_to_landscape),
+            if (rotateFromLandscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
+            stringResource(if (rotateFromLandscape) R.string.menu_to_portrait else R.string.menu_to_landscape),
             cell, stacked,
             onClick = onRotate,
         )
@@ -654,7 +696,24 @@ private fun QuickControls(
                 mode == UiMode.TOUCH, cell, stacked) { onMode(UiMode.TOUCH) }
         }
     }
+    extension?.takeIf { it.state == ExtensionState.ON && it.size.width != it.size.height }?.let { display ->
+        if (display.canRotate) {
+            ToggleRow(
+                title = stringResource(R.string.extension_auto),
+                desc = "${display.size.width} × ${display.size.height} px",
+                checked = display.size.follow,
+                onChange = session::followExtension,
+            )
+        } else {
+            Text(
+                stringResource(if (display.shared) R.string.extension_shared else R.string.extension_update),
+                Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
     if (onFit != null) MenuRow(stringResource(R.string.menu_fit), stringResource(R.string.menu_fit_desc), onFit)
+    val virtual by session.virtualDisplay.collectAsState()
+    virtual?.let { VirtualDisplayRow(session, it) }
     if (privacy != null) Privacy(session, session.os)
     val danger = MaterialTheme.colorScheme.error
     Row(
@@ -999,7 +1058,7 @@ private fun VideoCategoryPage(
         desc = stringResource(R.string.show_stats_desc),
         checked = settings.showStats,
     ) { v -> onUpdate { it.copy(showStats = v) } }
-    ToggleRow(
+    if (session.extension == null) ToggleRow(
         title = stringResource(R.string.auto_rotate),
         desc = stringResource(R.string.auto_rotate_desc),
         checked = settings.autoRotate,
@@ -1186,7 +1245,6 @@ private fun PercentSliderRow(label: String, value: Int, min: Int, max: Int, step
 private fun ClipboardActions(session: RemoteSession, onDone: () -> Unit) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
-    val sync by session.clipboardSync.collectAsState()
     fun withText(f: (String) -> Unit) {
         val t = app.clipboard.read()
         if (t.isNullOrEmpty()) {
@@ -1196,11 +1254,6 @@ private fun ClipboardActions(session: RemoteSession, onDone: () -> Unit) {
             onDone()
         }
     }
-    ToggleRow(
-        title = stringResource(R.string.clip_sync),
-        desc = stringResource(R.string.clip_sync_desc),
-        checked = sync,
-    ) { v -> session.setClipboardSync(v) }
     MenuRow(stringResource(R.string.clipboard_send), stringResource(R.string.clipboard_send_desc)) {
         withText {
             session.sendClipboard(it)
@@ -1213,14 +1266,13 @@ private fun ClipboardActions(session: RemoteSession, onDone: () -> Unit) {
 }
 
 /**
- * 防窥模式：对方所有的显示器黑屏，只有控制端看得到、操作得了（对方的键盘鼠标照常能用，只是它看不到画面；
- * 和桌面版工具栏的盾牌菜单一样）。开关下面写着现在怎么样：正在打开、开着、没能打开的原因、开不了的原因
+ * 防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了（和桌面版工具栏的盾牌菜单一样）。
+ * 开关下面写着现在怎么样：正在打开、开着、没能打开的原因、开不了的原因
  */
 @Composable
 private fun Privacy(session: RemoteSession, os: OsKind) {
     val state by session.privacyState.collectAsState()
     val detail by session.privacyDetail.collectAsState()
-    val hold by session.privacyHold.collectAsState()
     // 会话断了：对方还没重新说（重连上了接着显示，要不要开着已经在握手里告诉它了）
     val s = state ?: run {
         Text(
@@ -1236,7 +1288,8 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
         PrivacyState.UNAVAILABLE -> stringResource(if (mac) R.string.privacy_unavailable_mac else R.string.privacy_unavailable)
         PrivacyState.NOT_ALLOWED -> stringResource(R.string.privacy_not_allowed)
         PrivacyState.STARTING -> stringResource(if (mac) R.string.privacy_starting_mac else R.string.privacy_starting)
-        PrivacyState.ON -> stringResource(if (mac) R.string.privacy_on_mac else R.string.privacy_on)
+        PrivacyState.ON -> stringResource(R.string.privacy_on)
+        PrivacyState.SCREEN_ONLY -> stringResource(R.string.privacy_screen_only)
         PrivacyState.FAILED -> stringResource(R.string.privacy_failed, detail ?: "—")
         PrivacyState.OFF -> stringResource(if (mac) R.string.privacy_off_mac else R.string.privacy_off)
     }
@@ -1248,15 +1301,6 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
         warning = s == PrivacyState.FAILED,
         onChange = session::setPrivacy,
     )
-    // 挂机：对方支持才有（版本旧的被控端不说）；自己不打开防窥，只是不让它在远程控制结束后退出
-    hold?.let {
-        ToggleRow(
-            title = stringResource(R.string.privacy_hold),
-            desc = stringResource(R.string.privacy_hold_desc),
-            checked = it,
-            enabled = s.usable,
-        ) { v -> session.setPrivacyHold(v) }
-    }
     if (s.usable) {
         HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
         Text(
@@ -1269,7 +1313,7 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
 }
 
 @Composable
-private fun MenuRow(title: String, desc: String, onClick: () -> Unit) {
+internal fun MenuRow(title: String, desc: String, onClick: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()

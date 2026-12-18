@@ -186,7 +186,6 @@
     <string name="cat_mouse_touch">鼠标与触控</string>
     <string name="cat_keyboard">键盘与输入</string>
     <string name="cat_on_screen_keys">屏幕按键</string>
-    <string name="cat_connection">连接</string>
     <string name="menu_gaming">游戏</string>
     <string name="on_screen_keys_game_note">控制电脑时，在菜单 → 游戏里设置手柄和屏幕按键。每台电脑分别记住布局。</string>
     <string name="settings_server">服务器</string>
@@ -321,7 +320,7 @@
 
     <!-- 远程终端（不传画面，见 TerminalSession / TerminalActivity） -->
     <string name="terminal">终端</string>
-    <string name="terminal_open">打开终端（不传画面）</string>
+    <string name="terminal_open">打开终端</string>
     <string name="terminal_computer_only">只有电脑支持终端</string>
     <string name="terminal_connect_hint">在对方电脑上运行命令行，不传输屏幕画面。</string>
     <string name="terminal_active">终端 × %1$d · 点按返回</string>
@@ -430,6 +429,40 @@
     <string name="scroll_section_touch">屏幕双指滑动</string>
     <string name="menu_clipboard">剪贴板</string>
     <string name="menu_displays">显示器</string>
+    <string name="virtual_title">虚拟屏显示设置</string>
+    <string name="virtual_resolution">桌面分辨率</string>
+    <string name="virtual_primary">跟随对方主屏</string>
+    <string name="virtual_follow">跟随本机屏幕</string>
+    <string name="virtual_scale">Windows 系统缩放</string>
+    <string name="virtual_recommended">Windows 推荐</string>
+    <string name="virtual_apply">应用到虚拟屏</string>
+    <string name="virtual_prepared">本次连接中，物理屏幕隔离或无屏补屏时生效。不改变物理屏幕或隐私屏保。</string>
+    <string name="virtual_applying">正在调整虚拟屏…</string>
+    <string name="virtual_ready">当前虚拟屏。修改可能让画面短暂停顿。</string>
+    <string name="virtual_deferred">为保持隔离，不重启驱动。新分辨率将在本次连接中下次开启物理屏幕隔离时生效。</string>
+    <string name="virtual_failed">无法应用此分辨率。请尝试其他尺寸。</string>
+    <string name="virtual_scale_failed">Windows 未能应用此缩放。请尝试推荐值，或检查系统自定义缩放。</string>
+    <string name="virtual_shared">多台控制端共用时不能更改虚拟屏。</string>
+    <string name="extension_mode">扩展屏幕</string>
+    <string name="extension_resolution">扩展屏分辨率</string>
+    <string name="extension_local">使用本机屏幕分辨率</string>
+    <string name="extension_custom">自定义</string>
+    <string name="extension_presets">选择分辨率预设</string>
+    <string name="extension_native">本机</string>
+    <string name="extension_follow">跟随本机</string>
+    <string name="extension_landscape">横屏</string>
+    <string name="extension_portrait">竖屏</string>
+    <string name="extension_auto">扩展屏跟随本机方向</string>
+    <string name="extension_shared">多人共用扩展屏时不能切换方向</string>
+    <string name="extension_update">更新被控端后可在连接中切换扩展屏方向</string>
+    <string name="extension_width">宽度 (px)</string>
+    <string name="extension_height">高度 (px)</string>
+    <string name="extension_invalid">请使用自定义分辨率，宽和高均为 320–8192 的整数，总像素不超过 8192 × 4320。</string>
+    <string name="extension_off">把这台设备用作电脑的第二块屏幕，电脑原来的屏幕照常使用</string>
+    <string name="extension_starting">正在添加独立显示器，画面会自动切换</string>
+    <string name="extension_privacy">扩展屏与防窥模式不能同时使用。请关闭防窥模式后重新连接。</string>
+    <string name="extension_failed">无法使用此分辨率的扩展屏。请确认电脑主屏已点亮，且其他扩展屏会话使用相同分辨率，然后重新连接。</string>
+    <string name="problem_extension_unavailable">对方无法创建扩展屏。请使用 Mac 或为所有用户安装了 Airhand 和虚拟显示器驱动的 Windows 电脑，并更新两端的 Airhand。</string>
     <string name="menu_fit">适应屏幕</string>
     <string name="menu_fit_desc">将放大后的画面恢复为适应屏幕大小</string>
     <string name="menu_to_landscape">切到横屏</string>
@@ -443,31 +476,21 @@
     <string name="clipboard_sent">已发送到对方的剪贴板</string>
     <string name="clipboard_type">作为键盘输入发送</string>
     <string name="clipboard_type_desc">直接把本机复制的文字打到对方当前的输入框里</string>
-    <string name="clip_sync">同步对方的剪贴板</string>
-    <string name="clip_sync_desc">对方复制的文字、文件放进本机剪贴板</string>
 
-    <!-- 新连接的默认设置（设置里的"连接"分类） -->
-    <string name="privacy_default">连接后打开防窥模式</string>
-    <string name="privacy_default_desc">新连接一开始就让对方电脑的显示器黑屏（对方要支持并允许防窥模式）。已经连上的会话不受影响，可以在远程画面的菜单里单独开关</string>
-    <string name="clipboard_default">连接后同步剪贴板</string>
-    <string name="clipboard_default_desc">新连接一开始就把对方复制的内容放进本机剪贴板。已经连上的会话不受影响，可以在远程画面的菜单里单独开关</string>
-
-    <!-- 防窥模式（Windows、Mac 被控端）：对方的显示器黑屏，只有你看得到、操作得了；对方的键盘鼠标照常能用（它看不到画面） -->
+    <!-- 防窥模式（Windows、Mac 被控端） -->
     <string name="privacy_toggle">防窥模式</string>
-    <string name="privacy_off">打开后，对方电脑的显示器全部黑屏，只有你看得到、操作得了（画面换成一块虚拟显示器）；对方的键盘鼠标照常能用，只是它看不到画面。断开连接后自动恢复</string>
-    <string name="privacy_off_mac">打开后，对方 Mac 的显示器全部黑屏，只有你看得到、操作得了；它的键盘鼠标和触控板照常能用。断开连接后自动恢复</string>
-    <string name="privacy_starting">正在打开：对方电脑正在换成虚拟显示器，要几秒钟</string>
+    <string name="privacy_off">按对方设置隔离屏幕或显示隐私屏保。屏保不遮挡锁屏和 UAC，可设置为只遮屏、不拦截对方键鼠</string>
+    <string name="privacy_off_mac">打开后，对方 Mac 的显示器全部黑屏，本机键盘、鼠标和触控板仍能操作。断开连接后自动恢复</string>
+    <string name="privacy_starting">等待防窥生效。锁屏或 UAC 界面上隐私屏保不生效</string>
     <string name="privacy_starting_mac">正在打开</string>
-    <string name="privacy_on">已打开：对方的显示器全部黑屏，它的键盘鼠标还能用（只是看不到画面）。断开连接后自动恢复；断线时等你重连 30 秒，期间重连会接着保持</string>
-    <string name="privacy_on_mac">已打开：对方 Mac 的显示器全部黑屏，它的键盘鼠标和触控板照常能用。断开连接后自动恢复；断线时等你重连 30 秒，期间重连会接着保持</string>
-    <string name="privacy_failed">防窥模式没能打开（%1$s），对方的屏幕已经恢复。可以再试一次</string>
-    <string name="privacy_unavailable">对方电脑用不了：需要为所有用户安装 Airhand，并在安装时装上虚拟显示器驱动</string>
-    <string name="privacy_unavailable_mac">对方 Mac 用不了：要先在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand（事件监听要用到）</string>
-    <string name="privacy_not_allowed">对方电脑的设置不允许防窥模式（config.toml 里的 privacy_mode）</string>
+    <string name="privacy_on">防窥已打开，对方键盘鼠标已停用。断开后自动恢复，断线时等待重连 30 秒</string>
+    <string name="privacy_screen_only">仅遮屏已打开，对方电脑上的键盘和鼠标仍可操作</string>
+    <string name="privacy_failed">防窥模式未开启，对方的屏幕可能仍然可见（%1$s）</string>
+    <string name="privacy_unavailable">对方电脑无法使用当前防窥方式。隔离需要虚拟显示器驱动；Windows 10 2004 及以上可在对方的设置 → 本机里选择隐私屏保</string>
+    <string name="privacy_unavailable_mac">对方 Mac 无法使用防窥模式。请在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand</string>
+    <string name="privacy_not_allowed">对方电脑已禁止使用防窥模式</string>
+    <string name="privacy_not_started">防窥模式未开启，对方的屏幕可能仍然可见</string>
     <string name="privacy_note">对方电脑前的人可以断开它的网络或者重启它来结束防窥模式</string>
-    <!-- 挂机：远程控制结束后防窥一直开着、不锁屏 -->
-    <string name="privacy_hold">挂机</string>
-    <string name="privacy_hold_desc">打开后，远程控制结束时对方的防窥模式不退出、也不锁屏。对方电脑前的人连按 5 次 Esc、你关掉防窥模式，或者对方退出 Airhand，都会解除</string>
 
     <!-- 手柄：这台设备接着的手柄作为 Xbox 360 手柄插到对方电脑上 -->
     <string name="gamepads">手柄</string>
@@ -660,7 +683,9 @@
 
     <!-- 被控端的提示 -->
     <string name="notice_no_displays">对方没有可采集的显示器</string>
-    <string name="notice_wayland">对方电脑是 Wayland 桌面：目前只能采集和操作 X11（XWayland）程序。请在对方电脑的登录界面改用 X11（Xorg）会话</string>
+    <string name="notice_wayland">Wayland 屏幕共享失败。请在对方电脑上检查共享模式及合成器支持；使用门户时还需检查 PipeWire 和 gstreamer1.0-pipewire，然后重新连接</string>
+    <string name="notice_wayland_waiting">正在等待对方在系统对话框中选择屏幕并允许共享</string>
+    <string name="notice_wayland_input">对方的 Wayland 桌面未提供完整的键鼠控制。请在对方电脑上检查共享模式、键鼠权限和合成器支持</string>
     <string name="notice_capture_failed">对方的屏幕采集失败，正在重试：%1$s</string>
     <string name="notice_audio_failed">对方无法采集声音：%1$s</string>
     <string name="notice_android_no_input">对方手机没有开启 Airhand 的“远程操作”（无障碍服务），只能看不能操作</string>

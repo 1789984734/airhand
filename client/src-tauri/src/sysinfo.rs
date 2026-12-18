@@ -1,4 +1,4 @@
-//! 本机标识（计算机名 / 操作系统），仅用于展示。计算机名未知时为空字符串。
+//! 本机标识（计算机名 / 操作系统）和 Windows 构建号。计算机名未知时为空字符串。
 
 use std::sync::OnceLock;
 
@@ -33,49 +33,35 @@ fn hostname() -> String {
 }
 
 #[cfg(windows)]
-fn reg(name: &str) -> Option<String> {
-    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
-    use windows::core::{HSTRING, PCWSTR};
-
-    let key = HSTRING::from(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
-    let name = HSTRING::from(name);
-    let mut buf = [0u16; 256];
-    let mut len = (buf.len() * 2) as u32;
-    let ok = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(key.as_ptr()),
-            PCWSTR(name.as_ptr()),
-            RRF_RT_REG_SZ,
-            None,
-            Some(buf.as_mut_ptr().cast()),
-            Some(&mut len),
-        )
-    };
-    if ok.is_err() {
-        return None;
-    }
-    let n = (len as usize / 2).saturating_sub(1);
-    Some(String::from_utf16_lossy(&buf[..n.min(buf.len())]))
+fn windows_version(name: &str) -> Option<String> {
+    use winreg::{RegKey, enums::HKEY_LOCAL_MACHINE};
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        .ok()?
+        .get_value(name)
+        .ok()
 }
 
-/// Windows 的内部版本号（注册表 `CurrentBuild`），读不到时为 0
 #[cfg(windows)]
 pub(crate) fn windows_build() -> u32 {
     static BUILD: OnceLock<u32> = OnceLock::new();
-    *BUILD.get_or_init(|| reg("CurrentBuild").and_then(|s| s.parse().ok()).unwrap_or(0))
+    *BUILD.get_or_init(|| {
+        windows_version("CurrentBuild")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0)
+    })
 }
 
 #[cfg(windows)]
 fn os_name() -> String {
-    let product = reg("ProductName").unwrap_or_else(|| "Windows".into());
+    let product = windows_version("ProductName").unwrap_or_else(|| "Windows".into());
     // Windows 11 的注册表 ProductName 仍然写着 Windows 10
     let product = if windows_build() >= 22000 {
         product.replace("Windows 10", "Windows 11")
     } else {
         product
     };
-    match reg("DisplayVersion") {
+    match windows_version("DisplayVersion") {
         Some(v) => format!("{product} {v}"),
         None => product,
     }

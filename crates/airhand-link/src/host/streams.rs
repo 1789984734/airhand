@@ -294,11 +294,24 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Clipboard { text } => Request::Clipboard(text),
         ControllerMsg::Audio { enabled } => Request::Audio(enabled),
         ControllerMsg::HostMute { on } => Request::HostMute(on),
+        ControllerMsg::Annotate { generation, action } => {
+            if generation == 0 || !action.valid() {
+                return None;
+            }
+            Request::Annotate { generation, action }
+        }
         ControllerMsg::ViewOnly { on } => Request::ViewOnly(on),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Camera { generation } => Request::Camera(generation),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
-        ControllerMsg::PrivacyHold { on } => Request::PrivacyHold(on),
+        ControllerMsg::Extend { on } => Request::Extend(on),
+        ControllerMsg::OrientExtension { landscape } => Request::OrientExtension(landscape),
+        ControllerMsg::VirtualDisplay(settings) => {
+            if !settings.valid() {
+                return None;
+            }
+            Request::VirtualDisplay(settings)
+        }
         ControllerMsg::Terminal(Some(t)) => Request::Terminal(t),
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；对方版本新增的终端消息跳过
         ControllerMsg::Direct(_) | ControllerMsg::Files(_) | ControllerMsg::Terminal(None) => {
@@ -455,7 +468,7 @@ impl HostStreams {
         let (answers_tx, answers) = mpsc::channel(4);
         let (echoes_tx, echoes) = mpsc::channel(ECHO_QUEUE);
         let started = Arc::new(Notify::new());
-        // 文件消息在读任务里直接处理，不经过平台请求的过滤。设备操作不接入文件通道；仅观看从读任务启动前就暂停。
+        // 文件消息在读任务里直接处理，不经过平台请求的过滤。仅观看从读任务启动前就暂停。
         let action_only = matches!(admitted.mode, SessionMode::DeviceAction(_));
         let (files, files_task) = (!action_only)
             .then(|| {
@@ -873,6 +886,31 @@ mod tests {
         assert_eq!(
             request(ControllerMsg::HostMute { on: true }),
             Some(Request::HostMute(true))
+        );
+        assert_eq!(
+            request(ControllerMsg::Extend { on: true }),
+            Some(Request::Extend(true))
+        );
+        assert_eq!(
+            request(ControllerMsg::OrientExtension { landscape: false }),
+            Some(Request::OrientExtension(false))
+        );
+        let settings = airhand_proto::session::VirtualDisplaySettings {
+            scale: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            request(ControllerMsg::VirtualDisplay(settings)),
+            Some(Request::VirtualDisplay(settings))
+        );
+        assert_eq!(
+            request(ControllerMsg::VirtualDisplay(
+                airhand_proto::session::VirtualDisplaySettings {
+                    scale: 99,
+                    ..settings
+                }
+            )),
+            None
         );
         let wild = QualitySettings {
             fps: 0,

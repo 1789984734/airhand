@@ -4,7 +4,7 @@
 //!
 //! * **GPU 上**（[`GpuFrame`]）：Windows 的桌面复制把画面复制进自己的纹理，macOS 的 ScreenCaptureKit 直接按编码尺寸
 //!   输出 NV12。硬件编码器直接用（见 `encoder` 的"GPU 零拷贝"），画面不离开显卡；
-//! * **内存里**：X11 的 BGRA，以及 GPU 上的画面第一次要用像素时读回来的（CPU 缩放、软件编码，
+//! * **内存里**：Linux 的 BGRA，以及 GPU 上的画面第一次要用像素时读回来的（CPU 缩放、软件编码，
 //!   见 [`Frame::pixels`]）。读回的结果留在这一帧里，几个会话共用。
 //!
 //! # 带光标的画面
@@ -17,7 +17,7 @@
 //!   最新的原始画面上）。光标隐藏着、不在这块显示器上时和原始的是同一帧。
 //!
 //! Windows、X11 自己画（[`overlay`]）。macOS 由系统画（ScreenCaptureKit 的 `showsCursor`），一路采集只能有一种：
-//! 要不要光标也算进"同一种画面"里，各开一路。
+//! 要不要光标也算进"同一种画面"里，各开一路。Wayland 由合成器画，两种订阅读同一帧。
 
 #[cfg(windows)]
 mod dxgi;
@@ -29,6 +29,10 @@ mod overlay;
 #[cfg(target_os = "macos")]
 mod sck;
 #[cfg(target_os = "linux")]
+mod wayland;
+#[cfg(target_os = "linux")]
+mod wlr;
+#[cfg(target_os = "linux")]
 mod x11;
 
 use std::collections::HashMap;
@@ -36,7 +40,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use airhand_proto::session::{CursorShape, CursorVisibility, DisplayInfo, Notice};
+use airhand_proto::session::{CursorShape, CursorVisibility, DisplayInfo};
 use anyhow::{Result, anyhow};
 use tracing::{info, warn};
 
@@ -44,8 +48,8 @@ use super::pace::Pacer;
 
 #[cfg(windows)]
 pub use dxgi::{D3dSource, GpuFrame, ignore_gpu_preference};
-#[cfg(all(windows, test))]
-pub(crate) use dxgi::{Rotation, create_device};
+#[cfg(windows)]
+pub(crate) use dxgi::{Rotation, adapter_luid, create_device, hardware_adapters};
 #[cfg(target_os = "macos")]
 pub use sck::GpuFrame;
 
@@ -65,8 +69,12 @@ impl GpuFrame {
     }
 }
 
-/// 每打开一次采集换一个编号（[`GpuFrame::source`]）：GPU 上的画面只能交给同一个设备上建的编码器
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+/// 独立采集源的编号（0 留给普通显示器）。GPU 画面用它区分设备（[`GpuFrame::source`]），
+/// Wayland 用它区分不同的门户授权。
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_os = "linux")),
+    allow(dead_code)
+)]
 pub(crate) fn next_source() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
@@ -450,16 +458,17 @@ trait Capturer {
     fn set_fps(&mut self, _fps: u8) {}
 }
 
-/// 系统显示器，或被选中的单个窗口（Windows）。不同来源之间不共用采集和缓存的最后一帧。
+/// 系统显示器，或这次门户授权选中的屏幕。不能在不同授权之间复用采集或缓存的最后一帧。
 #[derive(Clone)]
 pub(super) enum Source {
     Display(u8),
     #[cfg(windows)]
     Window(Arc<window::Target>),
+    #[cfg(target_os = "linux")]
+    Wayland(super::wayland::Share, u8),
 }
 
-/// 哪个显示器、采集时的短边上限、系统画不画光标。后两项只影响 macOS，其余平台同一显示器共用一路采集；
-/// 第四项是独立采集源的编号（0 留给显示器）
+/// 哪个显示器、采集时的短边上限、系统画不画光标（后两项只影响 macOS）、门户会话编号。
 type Key = (u8, u16, bool, u64);
 
 /// 一个订阅者要什么
@@ -548,6 +557,10 @@ impl Source {
             Self::Display(i) => (*i, 0, false, 0),
             #[cfg(windows)]
             Self::Window(target) => (0, 0, false, target.source),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(super::wayland::Share::Portal(s), i) => (*i, 0, false, s.id),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(super::wayland::Share::Wlr(s), i) => (*i, 0, false, s.id),
         }
     }
 
@@ -555,7 +568,15 @@ impl Source {
         match self {
             Self::Display(i) => open(*i, fps, max_short, draw),
             #[cfg(windows)]
-            Self::Window(target) => Ok(Box::new(window::WindowCapture::open(target.clone())?)),
+            Self::Window(target) => window::open(target.clone()),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(super::wayland::Share::Portal(session), i) => {
+                Ok(Box::new(wayland::PipeWireCapturer::open(session, *i)?))
+            }
+            #[cfg(target_os = "linux")]
+            Self::Wayland(super::wayland::Share::Wlr(desktop), i) => {
+                Ok(Box::new(wlr::Capture::open(desktop, *i)?))
+            }
         }
     }
 
@@ -725,6 +746,10 @@ fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<B
 
 #[cfg(target_os = "linux")]
 fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
+    anyhow::ensure!(
+        !super::wayland::active(),
+        "Wayland capture requires a sharing session"
+    );
     Ok(Box::new(x11::X11Capturer::open(index)?))
 }
 
@@ -742,34 +767,32 @@ fn open(_index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<
 
 /// 列出所有显示器。
 pub fn displays() -> Vec<DisplayInfo> {
+    try_displays().unwrap_or_default()
+}
+
+/// 补屏要区分成功列出的空桌面和枚举失败；后者不能用来决定是否重启设备。
+pub(super) fn try_displays() -> Option<Vec<DisplayInfo>> {
     #[cfg(windows)]
     {
-        super::dpi_aware(|| dxgi::displays().unwrap_or_default())
+        super::dpi_aware(dxgi::displays)
+            .inspect_err(|e| tracing::debug!("can't list DXGI displays: {e:#}"))
+            .ok()
     }
     #[cfg(target_os = "linux")]
     {
-        super::x11::displays().unwrap_or_else(|e| {
-            warn!("can't list displays: {e:#}");
-            Vec::new()
-        })
+        if super::wayland::active() {
+            // 门户只在授权之后才给这个会话的屏幕列表（见 session::Desktop）。
+            return Some(Vec::new());
+        }
+        super::x11::displays()
+            .inspect_err(|e| warn!("can't list displays: {e:#}"))
+            .ok()
     }
     #[cfg(target_os = "macos")]
     {
-        super::macos::display_infos()
+        Some(super::macos::display_infos())
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
-        Vec::new()
-    }
-}
-
-/// 被控端运行环境需要让控制端知道的情况（例如 Linux 的 Wayland 桌面只能采集 X11 程序）。
-pub fn environment_notice() -> Option<Notice> {
-    #[cfg(target_os = "linux")]
-    {
-        super::x11::environment_notice()
-    }
-    #[cfg(not(target_os = "linux"))]
     {
         None
     }

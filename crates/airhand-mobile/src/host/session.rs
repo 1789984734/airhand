@@ -15,7 +15,7 @@ use airhand_link::host::{
 use airhand_proto::SessionLane;
 use airhand_proto::handshake::{DeviceAction, SessionMode};
 use airhand_proto::session::{
-    DeviceActionStatus, HostHello, HostMsg, InputEvent, Notice, SystemAction,
+    ByeReason, DeviceActionStatus, HostHello, HostMsg, InputEvent, Notice, SystemAction,
 };
 use anyhow::{Result, bail};
 use bytes::Bytes;
@@ -281,8 +281,13 @@ impl Platform for Phone {
             Request::Audio(false) => sh.audio.unsubscribe(self.id),
             // 手机不接控制端的麦克风：没有 Platform::mic，也不发 HostMsg::Mic，控制端不会显示麦克风
             Request::Mic(_) | Request::Camera(_) | Request::CameraFrame { .. } => {}
-            // 手机没有防窥模式、挂机状态和喇叭静音：不发状态，控制端不会显示这些开关
-            Request::Privacy(_) | Request::PrivacyHold(_) | Request::HostMute(_) => {}
+            // 手机被控端没有防窥模式和扩展屏：不发状态，控制端不会显示开关
+            Request::Privacy(_)
+            | Request::Extend(_)
+            | Request::OrientExtension(_)
+            | Request::VirtualDisplay(_)
+            | Request::HostMute(_)
+            | Request::Annotate { .. } => {}
             // 手机开不了终端（Gate::terminal 默认不提供，终端会话进不来；终端的请求也不会到平台）
             Request::Terminal(_) => {}
         }
@@ -296,13 +301,13 @@ impl Platform for Phone {
         }
     }
 
-    async fn event(&mut self, event: Self::Event) -> Result<()> {
+    async fn event(&mut self, event: Self::Event) -> Result<Option<ByeReason>> {
         match event {
             Ok(msg) => {
                 let lane = msg.lane();
                 // 手机的广播中只有剪贴板走大块通道。
                 if self.view_only && lane == SessionLane::Bulk {
-                    return Ok(());
+                    return Ok(None);
                 }
                 match self.out.send_encoded(msg) {
                     Ok(()) => {}
@@ -319,7 +324,7 @@ impl Platform for Phone {
             // 发送端在 Shared 里，会话拿着 Shared：不会发生
             Err(broadcast::error::RecvError::Closed) => bail!("the broadcast channel closed"),
         }
-        Ok(())
+        Ok(None)
     }
 
     fn video_stalled(&self) -> bool {

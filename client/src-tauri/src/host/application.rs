@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use airhand_link::host::{Acks, Admitted, Flows, Platform, Request, Senders, Start};
 use airhand_proto::session::{
-    AppWindow, ApplicationState as State, HostHello, HostMsg, QualitySettings, stricter_short,
+    AppWindow, ApplicationState as State, ByeReason, HostHello, HostMsg, QualitySettings,
+    stricter_short,
 };
 use anyhow::Result;
 use tokio::time::{Interval, MissedTickBehavior};
@@ -245,7 +246,7 @@ impl Platform for Application {
     fn confirmed(&mut self) {
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
-            self.presence.confirmed(self.session_id, true);
+            self.presence.confirmed(self.session_id, false);
             self._awake = Some(power::keep_awake());
             self.tick.reset_immediately();
         }
@@ -302,11 +303,11 @@ impl Platform for Application {
         self.tick.tick().await;
     }
 
-    async fn event(&mut self, (): ()) -> Result<()> {
+    async fn event(&mut self, (): ()) -> Result<Option<ByeReason>> {
         if self.identity.is_none() {
             self.refresh().await?;
         }
-        Ok(())
+        Ok(None)
     }
 
     fn video_stalled(&self) -> bool {
