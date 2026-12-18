@@ -10,7 +10,7 @@
 
 | 系统 | 需要 |
 |---|---|
-| 所有系统 | 较新的 stable Rust（edition 2024）、Node.js 20+、CMake（编译 libopus） |
+| 所有系统 | 较新的 stable Rust（edition 2024）、Node.js 22.18+、CMake（编译 libopus） |
 | Windows | Windows 10/11。WebView2 一般是系统自带的，没有时安装程序会自动下载安装 |
 | macOS | macOS 13 及以上，Xcode 命令行工具（需 macOS 14.2 或更新的 SDK 来编译麦克风转发，`xcode-select --install`）；CMake 可以用 `brew install cmake` 安装 |
 | Linux | Tauri 的依赖、PulseAudio / PipeWire / GStreamer 开发库，以及硬编与控制台解码视频用的 GStreamer 插件（见下） |
@@ -83,8 +83,8 @@ npm run tauri build
 ### macOS 说明
 
 - 只要 .app 时用 `npm run tauri build -- --bundles app`；构建的是本机的架构（Apple 芯片是 arm64）
-- 程序只做了临时签名（ad-hoc），没有经过 Apple 公证：下载或隔空投送到别的 Mac 上会打不开（提示“已损坏”或“无法验证”，在访达里右键 → 打开也没用），要先执行一次 `xattr -dr com.apple.quarantine /Applications/Airhand.app`
-- 系统按签名记住授予的权限，而临时签名每次构建都会变：重新构建后要在“系统设置 → 隐私与安全性”里把 Airhand 删掉再重新授权。长期使用的话，在 `client/src-tauri/tauri.macos.conf.json` 里把 `signingIdentity` 换成自己的开发者证书
+- 程序用固定的自签名证书签名（`client/src-tauri/tauri.macos.conf.json` 里的 `signingIdentity`），不是 Apple 开发者证书、也没有经过公证：下载或隔空投送到别的 Mac 上会打不开（提示“已损坏”或“无法验证”，在访达里右键 → 打开也没用），要先执行一次 `xattr -dr com.apple.quarantine /Applications/Airhand.app`。本机打包要先把证书导入钥匙串（.p12）；CI 从 `MACOS_SIGN_CERT_BASE64` 这个 Secret 拿
+- 系统按签名记住授予的权限：每个版本都用同一张证书签名的话权限一直有效；临时签名每次构建都会变，重新构建后要在“系统设置 → 隐私与安全性”里把 Airhand 删掉再重新授权。证书的 p12 要保管好：换了证书，所有机器都得重新授权
 - 打包时默认开启 Hardened Runtime，权利（entitlements）写在 `client/src-tauri/Entitlements.plist` 里。少了 `com.apple.security.device.audio-input` 的话，系统会直接拒绝麦克风，也不弹授权框
 
 ## Android（APK）
@@ -98,13 +98,7 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 cargo install cargo-ndk
 ```
 
-远程终端的页面用桌面控制台的 xterm.js，所以先装一次客户端的依赖（`client/node_modules`，这里只要 `--omit=dev` 的就够了）：
-
-```bash
-cd client && npm ci --omit=dev --ignore-scripts && cd ..
-```
-
-然后在 `android/` 里构建（Gradle 会先用 cargo-ndk 编译 `android/native` 里的 Rust 核心，再把 `client/mobile-terminal` 和 xterm.js 一起拷进应用的 assets）。服务器地址和指纹和桌面版一样是编译进去的默认值，装好后可以在应用的“设置”里改。
+在 `android/` 里构建。Gradle 会用 cargo-ndk 编译 `android/native` 里的 Rust 核心（包括原生终端模拟器），无需安装桌面客户端的依赖。服务器地址和指纹和桌面版一样是编译进去的默认值，装好后可以在应用的“设置”里改。
 
 Windows（PowerShell）：
 
@@ -133,3 +127,12 @@ export AIRHAND_SERVER_FP=<服务器证书指纹>
 - **签名**：设置了 `AIRHAND_KEYSTORE`（以及 `AIRHAND_KEYSTORE_PASSWORD`、`AIRHAND_KEY_ALIAS`、`AIRHAND_KEY_PASSWORD`）就用你的密钥签名；没设置时用本机的调试密钥签名，生成的 APK 也能直接安装。要发给别人长期使用（覆盖安装升级），请始终用同一个自己的密钥
 - `./gradlew assembleDebug` 生成调试版（包名 `app.airhand.android.debug`，可以和正式版同时安装）
 - 指纹写错了构建会直接报错（规则和桌面版相同）
+
+## 本 fork 的发布
+
+本 fork 用发布流程出自己的安装包（推 `vX.Y.Z` 或 `vX.Y.Z-rc.N` tag，详见 `.github/workflows/release.yml` 开头）：
+
+- 安装包用**官方默认的中转服务器地址和证书指纹**编译，不编入自用的中转服务器；要用自用的中转服务器，装好之后在应用的设置里改服务器地址和指纹。
+- **Android** 用本 fork 自己的 keystore 签名（`ANDROID_KEYSTORE_*` Secret），每次都是同一个，所以新包直接覆盖安装升级，不会丢数据。
+- **macOS** 用本 fork 自己的证书签名（`MACOS_SIGN_CERT_BASE64` Secret），每次都是同一张，所以更新后屏幕录制、辅助功能这些权限继续有效，不用重新授权。
+- **一律用 GitHub 构建，不在本机打包**：推 tag 之后由发布流程在 GitHub 托管的 runner 上编译全部平台；本机不执行 `tauri build` / `gradlew assembleRelease`，也不把签名证书或私钥导入本机钥匙串。换本机版本时从 Releases 下载对应的安装包覆盖安装。

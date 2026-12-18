@@ -27,10 +27,17 @@ cargo test --lib
 cargo test --lib ltr_probe -- --ignored --nocapture
 # audio loopback capture (needs an audio output device; plays a 1.5 s test tone at -60 dBFS, barely audible)
 cargo test --lib loopback_captures_tone -- --ignored --nocapture
+# Temporarily mute the default output. Run separately: restore after the last session; capture a tone while muted (Windows 11 / Linux)
+cargo test --lib mute_until_last_session_leaves -- --ignored
+cargo test --lib muted_output_still_captures_tone -- --ignored --nocapture
 # Windows: the controller's microphone into a USB microphone plugged through airhand-dock (needs usbip-win2), recorded back
 # as a 1 kHz tone; still plugged after it's turned off, unplugged when the session ends. AIRHAND_TEST_MIC_SERIAL=<new serial>
 # makes it a microphone this computer has never seen (Windows sets it up the first time)
 cargo test --lib mic_reaches_airhand_microphone -- --ignored --nocapture
+# Windows, usbip-win2 and FFmpeg: verify synthetic 1080p NV12 over local WebSocket → Airhand Screen → DirectShow
+cargo test --lib screen_camera_directshow -- --ignored --nocapture
+# With a local relay running as below, verify synthetic JPEG from controller → relay → host → Airhand Camera
+cargo test --lib e2e_camera -- --ignored --nocapture
 # a virtual Xbox 360 gamepad plugged and unplugged through airhand-dock (Windows: needs usbip-win2; Linux: root or access to /dev/uinput)
 cargo test --lib plugs_a_virtual_gamepad -- --ignored --nocapture
 # macOS 14.2+ / Linux with PipeWire and pactl: crash recovery, disconnect and uninstall during forwarding
@@ -102,7 +109,13 @@ cargo run --release --example encode_bench
 # macOS: log of the helper that pauses AirDrop during remote control (src/awdl/helper.c, runs as root). While it pauses, `ifconfig awdl0` shows no UP flag
 # (cargo test --lib awdl runs the embedded helper as an ordinary user and only checks the protocol: without root it can't take awdl0 down)
 log stream --predicate 'subsystem == "app.airhand.awdl"' --level debug
+
+# macOS login item (#194): run the packaged Airhand.app from Applications, then leave only the menu bar icon.
+# Look for bursts of reads every ~2 seconds: there should be none. Repeat with Settings → This device open and idle.
+sudo fs_usage -w -f filesys -t 30 backgroundtaskmanagementd | grep -F 'Contents/MacOS/airhand'
 ```
+
+Turn off Airhand under Open at Login in macOS System Settings. Switch back to Settings → This device in Airhand and check that the switch turns off and stays off after restarting Airhand. `npm run tauri dev` doesn't run from an app bundle, so it can't exercise login items.
 
 Use release builds when judging smoothness or A/V sync: if the host falls back to CPU scaling, a debug build can take about 0.5 s per frame to shrink 4K to 1080p.
 

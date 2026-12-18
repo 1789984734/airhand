@@ -61,6 +61,7 @@ enum SharedStore {
 /// 设置（App 和扩展都读；只有 App 写）
 struct AppSettings: Codable, Equatable {
     var server: String = BuildDefaults.server
+    var route: RoutePolicy = .auto
     var fingerprint: String = BuildDefaults.fingerprint
     /// 第一次连上服务器时记下的证书指纹（指纹留空时）
     var trustServer: String? = nil
@@ -82,8 +83,9 @@ struct AppSettings: Codable, Equatable {
     var checkUpdates: Bool = true
     /// 远程终端的字号（终端页面的 CSS 像素，8...28）：双指缩放、菜单里改，所有终端共用
     var terminalFont: Int = 13
-    /// 首页输满控制码时开终端而不是远程画面：跟着最近一次点的是“终端”还是“连接”
+    /// 首页输满控制码时沿用最近一次的连接方式。点设备名时也沿用仅观看。
     var preferTerminal: Bool = false
+    var preferViewOnly: Bool = false
 
     init() {}
 
@@ -92,6 +94,7 @@ struct AppSettings: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = AppSettings()
         server = (try? c.decode(String.self, forKey: .server)) ?? d.server
+        route = (try? c.decode(RoutePolicy.self, forKey: .route)) ?? d.route
         fingerprint = (try? c.decode(String.self, forKey: .fingerprint)) ?? d.fingerprint
         trustServer = try? c.decode(String.self, forKey: .trustServer)
         trustFp = try? c.decode(String.self, forKey: .trustFp)
@@ -108,6 +111,7 @@ struct AppSettings: Codable, Equatable {
         checkUpdates = (try? c.decode(Bool.self, forKey: .checkUpdates)) ?? d.checkUpdates
         terminalFont = (try? c.decode(Int.self, forKey: .terminalFont)).flatMap { (8...28).contains($0) ? $0 : nil } ?? d.terminalFont
         preferTerminal = (try? c.decode(Bool.self, forKey: .preferTerminal)) ?? d.preferTerminal
+        preferViewOnly = (try? c.decode(Bool.self, forKey: .preferViewOnly)) ?? d.preferViewOnly
     }
 
     static func load() -> AppSettings { SharedStore.read(SharedStore.settingsFile, as: AppSettings.self) ?? AppSettings() }

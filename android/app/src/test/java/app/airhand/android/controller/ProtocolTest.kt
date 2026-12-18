@@ -2,9 +2,13 @@ package app.airhand.android.controller
 
 import app.airhand.android.core.Codec
 import app.airhand.android.core.GamepadSupport
+import app.airhand.android.core.OsKind
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Quality
+import app.airhand.android.core.RoutePolicy
+import app.airhand.android.core.RouteStats
 import app.airhand.android.core.SystemAction
+import app.airhand.android.data.SavedDevice
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -117,8 +121,11 @@ class ProtocolTest {
         assertSame(want["keyframe"], Commands.keyframe(3))
         assertSame(want["display"], Commands.display(3, 1))
         assertSame(want["audio"], Commands.audio(3, true))
+        assertSame(want["hostMute"], Commands.hostMute(3, true))
+        assertSame(want["viewOnly"], Commands.viewOnly(3, true))
         assertSame(want["clipboard"], Commands.clipboard(3, "hi"))
         assertSame(want["privacy"], Commands.privacy(3, true))
+        assertSame(want["privacyHold"], Commands.privacyHold(3, true))
         assertSame(want["disconnect"], Commands.disconnect(3))
         // 远程终端（TerminalSession）
         assertSame(want["terminalOpen"], Commands.terminalOpen(3, 1, 120, 40, "0f".repeat(16) to 4096L))
@@ -128,15 +135,53 @@ class ProtocolTest {
         assertSame(want["terminalClose"], Commands.terminalClose(3, 1))
         // 新开的终端：resume 是 null（Rust 那边可以不写）
         assertTrue(Commands.terminalOpen(3, 2, 80, 24, null).isNull("resume"))
+        val local = Commands.terminalOpen(3, 37, 60, 25, "0f".repeat(16) to (1L shl 39), screen = 1L shl 42)
+        assertEquals("openScreen", local.getString("cmd"))
+        assertEquals(37, local.getInt("term"))
+        assertEquals(1L shl 42, local.getLong("screen"))
+        assertEquals(1L shl 39, local.getJSONObject("resume").getLong("offset"))
         // Android 不用的：画面确认走 Native.ctlAck，剪贴板由自己同步，还不能把手机的麦克风交给对方，
         // 只看对方的一个显示器（同时看几个是 view），手机的剪贴板换成文字时不用撤回分享的文件（分享不是复制）
         assertEquals(
-            setOf("ack", "clipboardSync", "clipboardCleared", "mic", "view"),
+            setOf("ack", "application", "camera", "clipboardSync", "clipboardCleared", "mic", "view"),
             want.keys - setOf(
-                "input", "settings", "keyframe", "display", "audio", "clipboard", "privacy", "disconnect",
+                "input", "settings", "keyframe", "display", "audio", "hostMute", "viewOnly", "clipboard", "privacy", "privacyHold", "disconnect",
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",
             ),
         )
+    }
+
+    @Test
+    fun deviceActionsAreOneShotAndPlatformSpecific() {
+        for (os in listOf(OsKind.WINDOWS, OsKind.MAC, OsKind.LINUX)) {
+            assertEquals(listOf("lockScreen", "restart", "shutdown"), DeviceAction.forHost(os).map { it.wire })
+        }
+        assertEquals(listOf("lockScreen", "powerMenu"), DeviceAction.forHost(OsKind.ANDROID).map { it.wire })
+        assertTrue(DeviceAction.forHost(OsKind.IOS).isEmpty())
+        assertTrue(DeviceAction.forHost(OsKind.UNKNOWN).isEmpty())
+
+        val device = SavedDevice("123456", hostKey = "ab".repeat(32), resume = "01".repeat(16))
+        val cmd = Commands.deviceAction(device, DeviceAction.RESTART)
+        assertEquals("deviceAction", cmd.getString("cmd"))
+        assertEquals("restart", cmd.getString("action"))
+        assertEquals(device.code, cmd.getString("code"))
+        assertEquals(device.hostKey, cmd.getString("hostKey"))
+        assertEquals(device.resume, Resume.fromJson(cmd.getJSONArray("resume")))
+        assertFalse(cmd.has("sid") || cmd.has("pairing"))
+        assertTrue(runCatching { Commands.deviceAction(device.copy(hostKey = null), DeviceAction.SHUTDOWN) }.isFailure)
+    }
+
+    @Test
+    fun deviceActionsNeedExplicitAcknowledgement() {
+        fun reply(status: String) = DeviceAction.problem(JSONObject().put("ok", status))
+        assertNull(reply("accepted"))
+        assertEquals("deviceActionUnavailable", reply("unavailable")?.kind)
+        assertEquals("deviceActionFailed", reply("failed")?.kind)
+        assertEquals("deviceActionUnknown", reply("somethingNew")?.kind)
+        assertEquals("deviceActionUnknown", DeviceAction.problem(null)?.kind)
+        for (kind in listOf("hostOffline", "hostKeyChanged", "pairingRequired", "kicked")) {
+            assertEquals(kind, DeviceAction.problem(JSONObject().put("err", JSONObject().put("kind", kind)))?.kind)
+        }
     }
 
     /** 终端会话：连接选项里带着 terminal（ConnectOptions::terminal），不带时是普通的远程画面 */
@@ -144,7 +189,16 @@ class ProtocolTest {
     fun terminalConnectOption() {
         val q = Quality(30, 4000, 1080, true, Codec.H264)
         assertTrue(Commands.connect("123456", null, q, terminal = true).getBoolean("terminal"))
+        assertEquals("relayOnly", Commands.connect("123456", null, q, terminal = true, route = RoutePolicy.RELAY_ONLY).getString("route"))
+        assertEquals("preferDirect", Commands.connect("123456", null, q, route = RoutePolicy.PREFER_DIRECT).getString("route"))
+        val diagnostic = RouteStats.parse(JSONObject("""{"state":"relayFaster","directMs":14.5,"relayMs":6,"family":6}"""))
+        assertEquals(RouteStats("relayFaster", 14.5, 6.0, 6), diagnostic)
+        assertNull(RouteStats.parse(JSONObject()).directMs)
         assertFalse(Commands.connect("123456", null, q).has("terminal"))
+        val viewer = Commands.connect("123456", null, q, viewOnly = true)
+        assertTrue(viewer.getBoolean("viewOnly"))
+        assertFalse(viewer.has("terminal"))
+        assertFalse(Commands.connect("123456", null, q).has("viewOnly"))
     }
 
     /** 终端的输入切成几条发时不拆开代理对（和桌面的 term-text.ts 一样） */

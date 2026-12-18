@@ -7,7 +7,8 @@
 // 按画面包头里的第几路交给它，确认、要关键帧也各路各算各的。
 // 本机麦克风的声音从音频线程直接送到这里（mic-encoder.ts），编码之后发给控制端服务（二进制，见 media.ts 的 micMessage）。
 import { AckCoalescer, ackMessage } from "./ack";
-import type { Codec } from "./api";
+import type { CameraState, Codec } from "./api";
+import { ScreenOutput, WebcamEncoder } from "./usb-video";
 import { AudioStream } from "./audio-decoder";
 import { AvSync, type AvSyncStats } from "./avsync";
 import type { Area, EnhanceLevel } from "./enhance";
@@ -30,7 +31,7 @@ export type ToWorker =
   /** 一个会话的画面（第 0 路的 canvas）：会话建立时交过来，之后一直在这里绘制 */
   | { t: "view"; id: number; canvas: OffscreenCanvas }
   /** 第 stream 路画面的 canvas（多屏）：要看这一路之前交过来 */
-  | { t: "canvas"; id: number; stream: number; canvas: OffscreenCanvas }
+  | { t: "canvas"; id: number; stream: number; canvas: OffscreenCanvas; firstSeq?: number }
   | { t: "drop"; id: number }
   /** 第 stream 路画面怎么显示：显示区域（设备像素；null = 1:1 显示）、画面增强的强度（见 enhance.ts） */
   | { t: "layout"; id: number; stream: number; area: Area | null; enhance: EnhanceLevel }
@@ -46,6 +47,8 @@ export type ToWorker =
   | { t: "audio"; id: number; port: MessagePort | null }
   /** 本机麦克风（采集它的音频线程的端口，见 mic.ts）；null = 不发 */
   | { t: "mic"; id: number; port: MessagePort | null }
+  | { t: "camera"; id: number; generation: number; port: MessagePort | null }
+  | { t: "screenOutput"; id: number; generation: number }
   /** 声音时钟：被控端 hostUs 采集的声音在 at（performance.timeOrigin 时基的绝对时间，毫秒）被听到 */
   | { t: "clock"; id: number; hostUs: number; at: number; appliedMs: number }
   /** 主线程要关键帧（例如刚切回这个会话）：每一路 */
@@ -60,9 +63,10 @@ export type FromWorker =
   /** 光标包（见 media.ts） */
   | { t: "cursor"; id: number; pkt: Uint8Array }
   /** 第 stream 路画面的大小变了 */
-  | { t: "size"; id: number; stream: number; w: number; h: number }
+  | { t: "size"; id: number; stream: number; w: number; h: number; firstSeq?: number }
   | { t: "undecodable"; id: number; codec: Codec }
   | { t: "recovered"; id: number }
+  | { t: "screenOutput"; id: number; generation: number; state: CameraState }
   /** 约每秒一次：平均解码耗时（最慢的一路）、音画同步 */
   | { t: "stats"; id: number; decodeMs: number; sync: AvSyncStats }
   /** 被控端复制的文件的一块（回答 remoteRead 的 req）：err 是 FileError 的编号，0xffffffff 是没有错误 */
@@ -103,6 +107,7 @@ function acksOf(chan: Chan, stream: number): AckCoalescer {
 
 /** 一路画面：canvas 和它的解码器 */
 interface Screen {
+  firstSeq?: number;
   video: VideoPlayer;
   /** 上次请被控端给这一路编关键帧的时刻 */
   keyAt: number;
@@ -124,6 +129,8 @@ class View {
   readonly screens = new Map<number, Screen>();
   /** 现在显示的连接 */
   chan: Chan | null = null;
+  camera: WebcamEncoder | null = null;
+  output: ScreenOutput | null = null;
 
   constructor(id: number, canvas: OffscreenCanvas) {
     this.id = id;
@@ -131,7 +138,7 @@ class View {
   }
 
   /** 第 stream 路画面画在 canvas 上 */
-  addCanvas(stream: number, canvas: OffscreenCanvas) {
+  addCanvas(stream: number, canvas: OffscreenCanvas, firstSeq?: number) {
     this.screens.get(stream)?.video.dispose();
     const id = this.id;
     const video = new VideoPlayer({
@@ -141,9 +148,12 @@ class View {
       requestKeyframe: () => this.requestKeyframe(stream),
       unsupported: (codec) => post({ t: "undecodable", id, codec }),
       recovered: () => post({ t: "recovered", id }),
-      resized: (w, h) => post({ t: "size", id, stream, w, h }),
+      resized: (w, h) => post({ t: "size", id, stream, w, h, firstSeq }),
+      presented: () => {
+        if (stream === 0) this.output?.update();
+      },
     });
-    this.screens.set(stream, { video, keyAt: -Infinity, seen: false });
+    this.screens.set(stream, { video, keyAt: -Infinity, seen: false, firstSeq });
   }
 
   /** 新的连接：解码器、缓冲、音画同步的测量都从头开始 */
@@ -263,6 +273,8 @@ function onBinary(buf: ArrayBuffer) {
       const h = media.videoHeader(dv);
       const screen = view.screens.get(stream);
       if (h && screen) {
+        // 换应用时仍确认上一窗口的在途帧，但绝不交给新窗口的解码器。
+        if (screen.firstSeq !== undefined && ((h.seq - screen.firstSeq) | 0) < 0) break;
         screen.seen = true;
         screen.video.push(h, media.payload(pkt, dv));
       }
@@ -300,6 +312,10 @@ function unbind(ch: number) {
   chans.delete(ch);
   for (const a of chan.acks.values()) a.dispose();
   if (chan.view.chan === chan) {
+    chan.view.camera?.close();
+    chan.view.camera = null;
+    chan.view.output?.close();
+    chan.view.output = null;
     chan.view.chan = null;
     for (const s of chan.view.screens.values()) s.video.reset();
   }
@@ -341,12 +357,13 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   }
   const view = views.get(m.id);
   if (!view) {
-    if (m.t === "audio" || m.t === "mic") m.port?.close();
+    if (m.t === "audio" || m.t === "mic" || m.t === "camera") m.port?.close();
     return;
   }
   switch (m.t) {
     case "canvas":
-      view.addCanvas(m.stream, m.canvas);
+      view.addCanvas(m.stream, m.canvas, m.firstSeq);
+      if (m.firstSeq !== undefined) view.requestKeyframe(m.stream);
       return;
     case "drop":
       if (view.chan) unbind(view.chan.ch);
@@ -366,6 +383,21 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       return;
     case "mic":
       view.mic.setPort(m.port);
+      return;
+    case "camera":
+      view.camera?.close();
+      view.camera = null;
+      if (m.port && ws && view.chan?.sid != null) {
+        view.camera = new WebcamEncoder(m.port, view.chan.sid, m.generation, ws);
+      } else m.port?.close();
+      return;
+    case "screenOutput":
+      view.output?.close();
+      view.output = null;
+      if (m.generation && ws && view.chan?.sid != null) {
+        view.output = new ScreenOutput(ws.url, () => view.screens.get(0)?.video.latest ?? null,
+          (state) => post({ t: "screenOutput", id: m.id, generation: m.generation, state }));
+      }
       return;
     case "clock":
       view.sync.onAudioClock(m.hostUs, m.at - performance.timeOrigin, m.appliedMs);

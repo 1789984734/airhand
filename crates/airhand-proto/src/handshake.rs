@@ -226,10 +226,103 @@ pub struct ControllerIntro {
     /// 重连时带上，被控端就不会在重连的间隙里把本机屏幕露出来。false 时不写进线上的数组
     #[cbor(n(6), skip_if = "crate::session::is_false")]
     pub privacy: bool,
-    /// 终端会话（见 [`crate::terminal`]）：不要画面和声音，只开终端（`settings`、`audio`、`view`、`privacy` 都不用）。
-    /// 被控端不提供终端时拒绝（[`Refusal::TerminalUnavailable`]）。false 时不写进线上的数组
-    #[cbor(n(7), skip_if = "crate::session::is_false")]
-    pub terminal: bool,
+    /// 会话种类在握手时确定。应用会话在选定窗口之前不发画面，也不能切到桌面。
+    #[cbor(n(7), skip_if = "SessionMode::is_desktop")]
+    pub mode: SessionMode,
+    /// 只在建立会话时商定。省略仍按时延自动选路。
+    #[n(8)]
+    pub route: Option<RoutePolicy>,
+}
+
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
+#[cbor(index_only)]
+#[serde(rename_all = "camelCase")]
+pub enum RoutePolicy {
+    #[default]
+    #[n(0)]
+    Auto,
+    #[n(1)]
+    PreferDirect,
+    #[n(2)]
+    RelayOnly,
+}
+
+/// 一次只允许一个明确的设备操作，不接受命令行或额外参数。不认识的操作必须拒绝。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[cbor(index_only)]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceAction {
+    #[n(0)]
+    LockScreen,
+    #[n(1)]
+    Restart,
+    #[n(2)]
+    Shutdown,
+    /// 在 Android 上显示系统电源菜单，不等于关机。
+    #[n(3)]
+    PowerMenu,
+}
+
+/// 第 7 项原来是终端开关。保留桌面（省略）、终端（true）的编码，应用和仅观看用整数，设备操作用 [5, 操作]：
+/// 不认识新模式的被控端必须解码失败，不能退回普通的桌面控制。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SessionMode {
+    #[default]
+    Desktop,
+    Terminal,
+    Application,
+    /// 仅限已配对的双方，解开本次握手的 Confirm 后执行一次，返回结果就结束。
+    DeviceAction(DeviceAction),
+    /// 只看桌面、听声音。会话中不能切换为控制模式。
+    ViewOnly,
+}
+
+impl SessionMode {
+    fn is_desktop(&self) -> bool {
+        *self == Self::Desktop
+    }
+}
+
+impl<C> Encode<C> for SessionMode {
+    fn encode<W: minicbor::encode::Write>(
+        &self,
+        e: &mut minicbor::Encoder<W>,
+        _: &mut C,
+    ) -> Result<(), minicbor::encode::Error<W::Error>> {
+        match self {
+            Self::Desktop => e.bool(false)?,
+            Self::Terminal => e.bool(true)?,
+            Self::Application => e.u8(2)?,
+            Self::DeviceAction(action) => e.array(2)?.u8(5)?.encode(action)?,
+            Self::ViewOnly => e.u8(3)?,
+        };
+        Ok(())
+    }
+}
+
+impl<'b, C> Decode<'b, C> for SessionMode {
+    fn decode(d: &mut minicbor::Decoder<'b>, _: &mut C) -> Result<Self, minicbor::decode::Error> {
+        if d.datatype()? == minicbor::data::Type::Bool {
+            return Ok(if d.bool()? {
+                Self::Terminal
+            } else {
+                Self::Desktop
+            });
+        }
+        if d.datatype()? == minicbor::data::Type::Array {
+            return match (d.array()?, d.u8()?) {
+                (Some(2), 5) => Ok(Self::DeviceAction(d.decode()?)),
+                _ => Err(minicbor::decode::Error::message("unknown session mode")),
+            };
+        }
+        match d.u8()? {
+            2 => Ok(Self::Application),
+            3 => Ok(Self::ViewOnly),
+            _ => Err(minicbor::decode::Error::message("unknown session mode")),
+        }
+    }
 }
 
 /// 被控端的决定（加密，见 [`HandshakeReply::verdict`]）。
@@ -250,8 +343,9 @@ open_enum! {
         Incompatible = 0 => "incompatible",
         /// 这个控制端没配对过，被控端要求配对码
         PairingRequired = 1 => "pairingRequired",
-        /// 要的是终端会话（[`ControllerIntro::terminal`]），被控端不提供终端：平台不支持，或者本机用户没有允许
+        /// 要的是终端会话，被控端不提供终端：平台不支持，或者本机用户没有允许
         TerminalUnavailable = 2 => "terminalUnavailable",
+        ApplicationUnavailable = 3 => "applicationUnavailable",
     }
 }
 

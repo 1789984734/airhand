@@ -8,18 +8,25 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -27,14 +34,21 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DevicesOther
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -49,6 +63,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -57,11 +72,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -69,8 +90,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
+import app.airhand.android.controller.DeviceAction
 import app.airhand.android.controller.RemoteSession
+import app.airhand.android.controller.RemoteSession.Mode
+import app.airhand.android.controller.TerminalSession
 import app.airhand.android.core.Code
+import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
 import app.airhand.android.data.SavedDevice
@@ -87,15 +112,25 @@ import app.airhand.android.ui.terminal.TerminalActivity
 import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.launch
 
+private val DeviceAction.label get() = when (this) {
+    DeviceAction.LOCK_SCREEN -> R.string.action_lock_screen
+    DeviceAction.RESTART -> R.string.action_restart
+    DeviceAction.SHUTDOWN -> R.string.action_shutdown
+    DeviceAction.POWER_MENU -> R.string.action_power_menu
+}
+
+private val DeviceAction.destructive get() = this == DeviceAction.RESTART || this == DeviceAction.SHUTDOWN
+
 /**
  * "远程"页：输入控制码连接，或者点一下连接过的设备。
  *
  * 连接的过程留在这一页（按钮 / 设备上转圈），连上了才进入远程画面；连不上就在原地说明原因。
  * 连接过的设备不在线时，在设备上显示"等待上线"，对方一上线就自动连上。
  *
- * "终端"（控制码下面的按钮、设备旁边的终端图标）：不传画面，只在对方电脑上开一个终端（[TerminalActivity]），
- * 连接的过程和远程画面一样留在这一页。同一时间一个终端，和远程画面互不影响。
+ * "终端"（连接方式、设备旁边的终端图标）：不传画面，只在对方电脑上开一个终端（[TerminalActivity]），
+ * 连接的过程和远程画面一样留在这一页。每台电脑的终端互不影响。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: () -> Unit) {
     val app = AirhandApp.instance
@@ -103,23 +138,23 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val server by app.controller.server.collectAsState()
+    val pendingActions by app.controller.pendingActions.collectAsState()
     val devices by app.devices.flow.collectAsState()
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
-    val terminal by app.terminal.collectAsState()
-    val termPhase = terminal?.phase?.collectAsState()?.value
+    val terminals by app.terminals.collectAsState()
+    val phases = terminals.associateWith { t -> key(t) { t.phase.collectAsState().value } }
 
     var code by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var errorCode by remember { mutableStateOf<String?>(null) }
     var serverDetails by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<SavedDevice?>(null) }
-    // 端到端握手要用户决定的失败（要配对码 / 对方的身份变了）：哪个控制码、什么问题、是不是在开终端
-    var askUser by remember { mutableStateOf<Triple<String, Problem, Boolean>?>(null) }
+    // 配对重试沿用原会话的连接方式（null 是终端），不用可能已改变的首页选项。
+    var askUser by remember { mutableStateOf<Triple<String, Problem, Mode?>?>(null) }
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
-    // 开着一个终端又要在别的电脑上开：先问一下（同一时间一个，原来的里面的程序会结束）
-    var replacing by remember { mutableStateOf<String?>(null) }
-    var closingTerminal by remember { mutableStateOf(false) }
+    var confirming by remember { mutableStateOf<Pair<SavedDevice, DeviceAction>?>(null) }
+    var closingTerminal by remember { mutableStateOf<TerminalSession?>(null) }
     val clipHasText = rememberClipHasText()
 
     // 第一次连接失败：在原地显示原因，会话作废
@@ -128,25 +163,26 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         if (phase is RemoteSession.Phase.Failed) {
             error = Messages.problem(ctx, phase.reason)
             errorCode = s.code
-            if (phase.reason.needsPairing) askUser = Triple(s.code, phase.reason, false)
+            if (phase.reason.needsPairing) askUser = Triple(s.code, phase.reason, s.mode)
             app.endSession(s)
         }
         // 连上了：这台已经在“我的设备”里，输入框清空
         if (phase is RemoteSession.Phase.Live && Code.parse(code) == s.code) code = ""
     }
     // 终端也一样
-    LaunchedEffect(terminal, termPhase) {
-        val t = terminal ?: return@LaunchedEffect
-        if (termPhase is RemoteSession.Phase.Failed) {
-            error = Messages.problem(ctx, termPhase.reason)
-            errorCode = t.code
-            if (termPhase.reason.needsPairing) askUser = Triple(t.code, termPhase.reason, true)
-            app.endTerminal(t)
+    for ((t, p) in phases) key(t) {
+        LaunchedEffect(p) {
+            if (p is RemoteSession.Phase.Failed) {
+                error = Messages.problem(ctx, p.reason)
+                errorCode = t.code
+                if (p.reason.needsPairing) askUser = Triple(t.code, p.reason, null)
+                app.endTerminal(t)
+            }
+            if (p is RemoteSession.Phase.Live && Code.parse(code) == t.code) code = ""
         }
-        if (termPhase is RemoteSession.Phase.Live && Code.parse(code) == t.code) code = ""
     }
 
-    fun connect(c: String) {
+    fun connect(c: String, mode: Mode) {
         val parsed = Code.parse(c)
         if (parsed == null) {
             error = ctx.getString(R.string.problem_invalid_code)
@@ -155,31 +191,41 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         }
         // 已经在连这台了（连点两下、输入法重复提交）
         val cur = app.session.value
-        if (cur != null && cur.code == parsed && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) return
+        if (cur != null && cur.code == parsed && cur.mode == mode) {
+            when (cur.phase.value) {
+                RemoteSession.Phase.Live, is RemoteSession.Phase.Reconnecting -> {
+                    ctx.startActivity(Intent(ctx, SessionActivity::class.java))
+                    return
+                }
+                RemoteSession.Phase.Connecting, is RemoteSession.Phase.WaitingHost -> return
+                else -> Unit
+            }
+        }
         error = null
         errorCode = null
-        app.startSession(parsed, viewOnly = false)
+        app.startSession(parsed, mode)
         focus.clearFocus()
     }
 
-    /** 在这台电脑上开远程终端。已经开着它的就回到终端；开着别的先问一下（[replacing]） */
-    fun openTerminal(c: String, confirmed: Boolean = false) {
+    fun showTerminal(t: TerminalSession) {
+        t.presented = true
+        app.selectTerminal(t)
+        ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
+    }
+
+    fun openTerminal(c: String) {
         val parsed = Code.parse(c)
         if (parsed == null) {
             error = ctx.getString(R.string.problem_invalid_code)
             errorCode = c
             return
         }
-        val cur = app.terminal.value
+        val cur = app.terminals.value.find { it.code == parsed }
         val p = cur?.phase?.value
         if (cur != null && cur.code == parsed && p != null && p !is RemoteSession.Phase.Failed &&
             p !is RemoteSession.Phase.Ended && p !is RemoteSession.Phase.Closed
         ) {
-            if (p is RemoteSession.Phase.Live) ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
-            return
-        }
-        if (!confirmed && (p is RemoteSession.Phase.Live || p is RemoteSession.Phase.Reconnecting)) {
-            replacing = parsed
+            if (p is RemoteSession.Phase.Live || cur.presented) showTerminal(cur)
             return
         }
         error = null
@@ -190,39 +236,77 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
 
     val busyCode = session?.code.takeIf { phase is RemoteSession.Phase.Connecting }
     val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
-    val termBusyCode = terminal?.code.takeIf { termPhase is RemoteSession.Phase.Connecting }
-    val termWaitingCode = terminal?.code.takeIf { termPhase is RemoteSession.Phase.WaitingHost }
+    val termBusyCode = terminals.find { phases[it] is RemoteSession.Phase.Connecting }?.code
+    // 仅首次连接显示“取消等待”。已经开过的终端离线时仍可通过卡片查看，关闭要确认。
+    val waitingTerminals = terminals.filter { !it.presented && phases[it] is RemoteSession.Phase.WaitingHost }.associateBy { it.code }
 
-    // 输满控制码、粘贴控制码时怎么连：跟着最近一次点的是"终端"还是"连接"（实心的按钮就是它）
-    val preferTerminal = app.settings.flow.collectAsState().value.preferTerminal
-    val codeFocus = remember { FocusRequester() }
-    fun go(c: String) = if (preferTerminal) openTerminal(c) else connect(c)
+    // 输满、粘贴和点设备行都按同一模式连接。切到终端时保留原来的仅观看偏好。
+    val settings by app.settings.flow.collectAsState()
+    val desktopMode = if (settings.preferViewOnly) Mode.VIEW_ONLY else Mode.CONTROL
+    val selected = if (settings.preferTerminal) null else desktopMode
+    fun go(c: String, mode: Mode? = selected) = if (mode == null) openTerminal(c) else connect(c, mode)
 
-    /** 点了"终端" / "连接"：记住这种连法；控制码输满了就连，没输满就回到输入框（输满时按这种连法连） */
-    fun choose(terminalMode: Boolean) {
-        if (preferTerminal != terminalMode) app.updateSettings { it.copy(preferTerminal = terminalMode) }
-        if (code.length == 6) {
-            if (terminalMode) openTerminal(code) else connect(code)
-        } else {
-            runCatching { codeFocus.requestFocus() }
+    fun choose(mode: Mode?) {
+        if (selected != mode) {
+            app.updateSettings {
+                it.copy(preferTerminal = mode == null, preferViewOnly = if (mode == null) it.preferViewOnly else mode == Mode.VIEW_ONLY)
+            }
+            if (code.length == 6) go(code, mode)
         }
     }
 
     LazyColumn(modifier, contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
-            Row(
+            FlowRow(
                 Modifier
                     .fillMaxWidth()
                     .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Logo(32.dp)
-                Spacer(Modifier.width(12.dp))
-                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                ServerPill(server) { serverDetails = true }
+                Row(Modifier.padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Logo(32.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
+                }
+                Box(Modifier.align(Alignment.CenterVertically)) {
+                    ServerPill(server) { serverDetails = true }
+                }
             }
         }
 
+        val s = session
+        if (s != null && (phase is RemoteSession.Phase.Live || phase is RemoteSession.Phase.Reconnecting)) {
+            item {
+                ActiveSessionCard(
+                    name = s.hostName.collectAsState().value.ifBlank { Code.format(s.code) },
+                    os = s.hostOs.collectAsState().value,
+                    status = stringResource(if (s.access.collectAsState().value.viewOnly) R.string.view_only else R.string.session_active),
+                    onOpen = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
+                    onDisconnect = { app.endSession(s) },
+                )
+            }
+        }
+        for ((t, p) in phases) {
+            if (p !is RemoteSession.Phase.Live && p !is RemoteSession.Phase.Reconnecting &&
+                p !is RemoteSession.Phase.Ended && !(p is RemoteSession.Phase.WaitingHost && t.presented)
+            ) continue
+            item(key = "terminal-${t.code}") {
+                val count = t.tabs.collectAsState().value.size
+                ActiveSessionCard(
+                    name = t.hostName.collectAsState().value.ifBlank { Code.format(t.code) },
+                    os = t.hostOs.collectAsState().value,
+                    status = when (p) {
+                        is RemoteSession.Phase.Ended -> stringResource(R.string.session_ended)
+                        is RemoteSession.Phase.Reconnecting, is RemoteSession.Phase.WaitingHost -> stringResource(R.string.session_reconnecting)
+                        else -> stringResource(R.string.terminal_active, count)
+                    },
+                    action = stringResource(R.string.disconnect),
+                    onOpen = { showTerminal(t) },
+                    onDisconnect = { closingTerminal = t },
+                )
+            }
+        }
         item {
             Card(
                 Modifier
@@ -231,15 +315,49 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 shape = RoundedCornerShape(24.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             ) {
-                Column(Modifier.padding(20.dp)) {
-                    Text(stringResource(R.string.connect_title), style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        stringResource(R.string.connect_hint),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Column(Modifier.padding(16.dp)) {
+                    ConnectionModes(
+                        selected = selected,
+                        enabled = busyCode == null && termBusyCode == null,
+                        connecting = { mode ->
+                            val busy = if (mode == null) termBusyCode else busyCode?.takeIf { session?.mode == mode }
+                            busy != null && busy == Code.parse(code)
+                        },
+                        onSelect = ::choose,
                     )
-                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        stringResource(when (selected) {
+                            Mode.VIEW_ONLY -> R.string.view_only_hint
+                            null -> R.string.terminal_connect_hint
+                            else -> R.string.control_hint
+                        }),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 10.dp),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.connect_hint), Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.labelLarge)
+                        if (code.length == 6) {
+                            TextButton(onClick = { go(code) }, enabled = busyCode == null && termBusyCode == null) {
+                                Text(stringResource(R.string.connect))
+                            }
+                        } else if (clipHasText && busyCode == null && termBusyCode == null) {
+                            TextButton(onClick = {
+                                val found = Code.find(app.clipboard.read())
+                                if (found != null) {
+                                    code = found
+                                    go(found)
+                                } else {
+                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
+                                }
+                            }) {
+                                Icon(Icons.Outlined.ContentPaste, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.connect_paste))
+                            }
+                        }
+                    }
+                    val codeLabel = stringResource(R.string.connect_title)
                     CodeInput(
                         value = code,
                         onValueChange = {
@@ -252,8 +370,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                         onComplete = { go(it) },
                         enabled = busyCode == null && termBusyCode == null,
                         isError = error != null && errorCode == code,
-                        modifier = Modifier.fillMaxWidth(),
-                        focusRequester = codeFocus,
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = codeLabel },
                     )
                     AnimatedVisibility(error != null && (errorCode == null || errorCode == code || code.isEmpty())) {
                         Text(
@@ -263,90 +380,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                             modifier = Modifier.padding(top = 12.dp),
                         )
                     }
-                    Spacer(Modifier.height(16.dp))
-                    if (clipHasText && busyCode == null && termBusyCode == null) {
-                        TextButton(
-                            onClick = {
-                                val found = Code.find(app.clipboard.read())
-                                if (found != null) {
-                                    code = found
-                                    go(found)
-                                } else {
-                                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.connect_no_code_in_clipboard)) }
-                                }
-                            },
-                            modifier = Modifier.padding(bottom = 8.dp),
-                        ) {
-                            Icon(Icons.Outlined.ContentPaste, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.connect_paste))
-                        }
-                    }
-                    // 终端（不传画面）和连接（远程画面），和桌面控制台一样并排
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ModeButton(
-                            primary = preferTerminal,
-                            enabled = busyCode == null && termBusyCode == null,
-                            onClick = { choose(true) },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            if (termBusyCode != null && termBusyCode == Code.parse(code)) {
-                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                            } else {
-                                Icon(Icons.Outlined.Terminal, null, Modifier.size(18.dp))
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.terminal), maxLines = 1)
-                        }
-                        ModeButton(
-                            primary = !preferTerminal,
-                            enabled = busyCode == null && termBusyCode == null,
-                            onClick = { choose(false) },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            if (busyCode != null && busyCode == Code.parse(code)) {
-                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                                Spacer(Modifier.width(10.dp))
-                                Text(stringResource(R.string.connecting), maxLines = 1)
-                            } else {
-                                Text(stringResource(R.string.connect), maxLines = 1)
-                            }
-                        }
-                    }
-                    Text(
-                        stringResource(R.string.terminal_connect_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 10.dp),
-                    )
                 }
-            }
-        }
-
-        // 会话还在（例如按了主页键离开了远程画面）：一键回去
-        val s = session
-        if (s != null && (phase is RemoteSession.Phase.Live || phase is RemoteSession.Phase.Reconnecting)) {
-            item {
-                ActiveSessionCard(
-                    name = s.hostName.collectAsState().value.ifBlank { Code.format(s.code) },
-                    os = s.hostOs.collectAsState().value,
-                    onOpen = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
-                    onDisconnect = { app.endSession(s) },
-                )
-            }
-        }
-        // 终端也还开着（返回键离开了终端）：一键回去
-        val t = terminal
-        if (t != null && (termPhase is RemoteSession.Phase.Live || termPhase is RemoteSession.Phase.Reconnecting)) {
-            item {
-                ActiveSessionCard(
-                    name = t.hostName.collectAsState().value.ifBlank { Code.format(t.code) },
-                    os = t.hostOs.collectAsState().value,
-                    status = stringResource(R.string.terminal_active),
-                    action = stringResource(R.string.terminal_close),
-                    onOpen = { ctx.startActivity(Intent(ctx, TerminalActivity::class.java)) },
-                    onDisconnect = { closingTerminal = true },
-                )
             }
         }
 
@@ -361,20 +395,26 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             item { EmptyDevices() }
         }
         items(devices, key = { it.code }) { d ->
+            val canOpenTerminal = OsKind.of(d.hostOs) !in listOf(OsKind.ANDROID, OsKind.IOS)
             DeviceRow(
                 d,
-                connecting = busyCode == d.code || termBusyCode == d.code,
-                waiting = waitingCode == d.code || termWaitingCode == d.code,
+                primary = selected,
+                terminalAvailable = canOpenTerminal,
+                connecting = busyCode == d.code || termBusyCode == d.code || d.code in pendingActions,
+                waiting = waitingCode == d.code || d.code in waitingTerminals,
                 error = if (errorCode == d.code && code != d.code) error else null,
+                autoPrivacy = d.autoPrivacy ?: settings.privacy,
                 onClick = {
-                    if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
-                    connect(d.code)
+                    if (d.code in listOf(waitingCode, busyCode, termBusyCode) || d.code in waitingTerminals || d.code in pendingActions) return@DeviceRow
+                    if (selected == null && !canOpenTerminal) {
+                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.terminal_computer_only)) }
+                    } else go(d.code)
                 },
-                onTerminal = {
-                    if (termWaitingCode == d.code || termBusyCode == d.code) return@DeviceRow
-                    openTerminal(d.code)
-                },
-                onCancel = { if (termWaitingCode == d.code) app.endTerminal() else app.endSession() },
+                onDesktop = { connect(d.code, it) },
+                onTerminal = { openTerminal(d.code) },
+                onAction = { confirming = d to it },
+                onAutoPrivacy = { app.devices.setAutoPrivacy(d.code, it) },
+                onCancel = { waitingTerminals[d.code]?.let { app.endTerminal(it) } ?: app.endSession() },
                 onRename = { renaming = d },
                 onCopy = {
                     app.clipboard.write(Code.format(d.code))
@@ -385,8 +425,42 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         }
     }
 
+    // 设备操作：只连一次、只发一个请求，等对方明确的回执（不打开桌面或终端）
+    confirming?.let { (device, action) ->
+        val name = listOf(device.title(), Code.format(device.code)).filter { it.isNotBlank() }.joinToString(" · ")
+        val label = stringResource(action.label)
+        val message = when (action) {
+            DeviceAction.LOCK_SCREEN -> R.string.device_lock_confirm
+            DeviceAction.RESTART -> R.string.device_restart_confirm
+            DeviceAction.SHUTDOWN -> R.string.device_shutdown_confirm
+            DeviceAction.POWER_MENU -> R.string.device_power_menu_confirm
+        }
+        ConfirmDialog(
+            title = label,
+            text = stringResource(message, name),
+            confirm = label,
+            destructive = action.destructive,
+            onDismiss = { confirming = null },
+            onConfirm = {
+                if (confirming == null) return@ConfirmDialog
+                confirming = null
+                if (errorCode == device.code) {
+                    error = null
+                    errorCode = null
+                }
+                scope.launch {
+                    val problem = app.controller.deviceAction(device, action)
+                    val result = if (problem == null) {
+                        ctx.getString(R.string.device_action_received, name, label)
+                    } else "$name · ${Messages.problem(ctx, problem)}"
+                    snackbar.showSnackbar(result)
+                }
+            },
+        )
+    }
+
     // 对方要配对码、或者对方的身份变了（用户确认是重装了之后重新配对）：输入对方托盘菜单里的配对码再连
-    askUser?.let { (c, p, term) ->
+    askUser?.let { (c, p, mode) ->
         val hint = stringResource(R.string.pairing_hint)
         EditTextDialog(
             title = stringResource(R.string.pairing_title),
@@ -401,44 +475,24 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 askUser = null
                 error = null
                 errorCode = null
-                if (term) {
+                if (mode == null) {
                     app.startTerminal(c, pairing = it.filter(Char::isDigit))
                 } else {
-                    app.startSession(c, viewOnly = false, pairing = it.filter(Char::isDigit))
+                    app.startSession(c, mode, pairing = it.filter(Char::isDigit))
                 }
             },
         )
     }
-    replacing?.let { c ->
-        val cur = terminal
+    closingTerminal?.let { cur ->
+        val count = cur.tabs.collectAsState().value.size
         ConfirmDialog(
-            title = stringResource(R.string.terminal_replace_title),
-            text = stringResource(
-                R.string.terminal_replace_text,
-                cur?.hostName?.collectAsState()?.value?.ifBlank { null } ?: Code.format(cur?.code ?: ""),
-            ),
-            confirm = stringResource(R.string.terminal_close),
-            destructive = true,
-            onDismiss = { replacing = null },
+            title = stringResource(R.string.disconnect_title),
+            text = stringResource(R.string.terminal_close_all_text, cur.hostName.collectAsState().value.ifBlank { Code.format(cur.code) }, count),
+            confirm = stringResource(R.string.disconnect),
+            destructive = false,
+            onDismiss = { closingTerminal = null },
             onConfirm = {
-                replacing = null
-                openTerminal(c, confirmed = true)
-            },
-        )
-    }
-    if (closingTerminal) {
-        val cur = terminal
-        ConfirmDialog(
-            title = stringResource(R.string.terminal_close_title),
-            text = stringResource(
-                R.string.terminal_close_text,
-                cur?.hostName?.collectAsState()?.value?.ifBlank { null } ?: Code.format(cur?.code ?: ""),
-            ),
-            confirm = stringResource(R.string.terminal_close),
-            destructive = true,
-            onDismiss = { closingTerminal = false },
-            onConfirm = {
-                closingTerminal = false
+                closingTerminal = null
                 app.endTerminal(cur)
             },
         )
@@ -495,7 +549,36 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     }
 }
 
-/** 首页的"终端" / "连接"：输满控制码时用的那种是实心的 */
+/** 按卡片内可用宽度排成一行或两行。显式留出行距，大字体下不依赖按钮的默认触控留白。 */
+@Composable
+private fun ConnectionModes(selected: Mode?, enabled: Boolean, connecting: (Mode?) -> Boolean, onSelect: (Mode?) -> Unit) {
+    val modes = listOf(Mode.CONTROL to R.string.control, Mode.VIEW_ONLY to R.string.view_only, null to R.string.terminal)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = if (maxWidth >= 330.dp * LocalDensity.current.fontScale) 3 else 2
+        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (row in modes.chunked(columns)) {
+                Row(Modifier.heightIn(min = 48.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((mode, label) in row) {
+                        ModeButton(
+                            primary = selected == mode,
+                            enabled = enabled,
+                            onClick = { onSelect(mode) },
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        ) {
+                            if (connecting(mode)) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                            } else {
+                                Text(stringResource(label), textAlign = TextAlign.Center)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 首页的连接方式：输满控制码时用的那种是实心的 */
 @Composable
 private fun ModeButton(
     primary: Boolean,
@@ -504,10 +587,12 @@ private fun ModeButton(
     modifier: Modifier,
     content: @Composable RowScope.() -> Unit,
 ) {
+    val padding = PaddingValues(horizontal = 4.dp, vertical = 10.dp)
+    val choice = modifier.semantics { selected = primary }
     if (primary) {
-        Button(onClick = onClick, modifier = modifier, enabled = enabled, content = content)
+        Button(onClick = onClick, modifier = choice, enabled = enabled, contentPadding = padding, content = content)
     } else {
-        OutlinedButton(onClick = onClick, modifier = modifier, enabled = enabled, content = content)
+        OutlinedButton(onClick = onClick, modifier = choice, enabled = enabled, contentPadding = padding, content = content)
     }
 }
 
@@ -587,11 +672,17 @@ private fun EmptyDevices() {
 @Composable
 private fun DeviceRow(
     d: SavedDevice,
+    primary: Mode?,
+    terminalAvailable: Boolean,
     connecting: Boolean,
     waiting: Boolean,
     error: String?,
+    autoPrivacy: Boolean,
     onClick: () -> Unit,
+    onDesktop: (Mode) -> Unit,
     onTerminal: () -> Unit,
+    onAction: (DeviceAction) -> Unit,
+    onAutoPrivacy: (Boolean) -> Unit,
     onCancel: () -> Unit,
     onRename: () -> Unit,
     onCopy: () -> Unit,
@@ -617,7 +708,12 @@ private fun DeviceRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val sub = listOf(Code.format(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed)).filter { it.isNotBlank() }.joinToString(" · ")
+            val action = stringResource(when (primary) {
+                null -> if (terminalAvailable) R.string.terminal else R.string.terminal_computer_only
+                Mode.VIEW_ONLY -> R.string.view_only
+                else -> R.string.control
+            })
+            val sub = listOf(action, Code.format(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed)).filter { it.isNotBlank() }.joinToString(" · ")
             Text(
                 sub,
                 style = MaterialTheme.typography.bodySmall,
@@ -636,16 +732,50 @@ private fun DeviceRow(
             }
             waiting -> TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
             else -> Row {
-                // 只开终端（不传画面）
-                IconButton(onClick = onTerminal) { Icon(Icons.Outlined.Terminal, stringResource(R.string.terminal_open)) }
+                if (primary == null) {
+                    IconButton(onClick = { onDesktop(Mode.CONTROL) }) { Icon(Icons.Outlined.Computer, stringResource(R.string.control)) }
+                } else if (terminalAvailable) {
+                    IconButton(onClick = onTerminal) { Icon(Icons.Outlined.Terminal, stringResource(R.string.terminal_open)) }
+                }
                 Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, stringResource(R.string.more)) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    val other = if (primary == Mode.VIEW_ONLY) Mode.CONTROL else Mode.VIEW_ONLY
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.terminal_open)) },
-                        leadingIcon = { Icon(Icons.Outlined.Terminal, null) },
-                        onClick = { menu = false; onTerminal() },
+                        text = { Text(stringResource(if (other == Mode.CONTROL) R.string.control else R.string.view_only)) },
+                        leadingIcon = { Icon(if (other == Mode.CONTROL) Icons.Outlined.Computer else Icons.Outlined.Visibility, null) },
+                        onClick = { menu = false; onDesktop(other) },
                     )
+                    val os = OsKind.of(d.hostOs)
+                    if (os == OsKind.WINDOWS || os == OsKind.MAC) {
+                        DropdownMenuItem(
+                            modifier = Modifier.semantics { toggleableState = ToggleableState(autoPrivacy) },
+                            text = { Text(stringResource(R.string.device_auto_privacy)) },
+                            leadingIcon = { Checkbox(checked = autoPrivacy, onCheckedChange = null) },
+                            onClick = { onAutoPrivacy(!autoPrivacy) },
+                        )
+                    }
+                    val actions = DeviceAction.forHost(os)
+                    if (actions.isNotEmpty()) HorizontalDivider()
+                    for (action in actions) {
+                        val color = if (action.destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                        DropdownMenuItem(
+                            text = { Text(stringResource(action.label), color = color) },
+                            leadingIcon = {
+                                Icon(
+                                    when (action) {
+                                        DeviceAction.LOCK_SCREEN -> Icons.Outlined.Lock
+                                        DeviceAction.RESTART -> Icons.Outlined.RestartAlt
+                                        DeviceAction.SHUTDOWN, DeviceAction.POWER_MENU -> Icons.Outlined.PowerSettingsNew
+                                    },
+                                    null,
+                                    tint = color,
+                                )
+                            },
+                            onClick = { menu = false; onAction(action) },
+                        )
+                    }
+                    if (actions.isNotEmpty()) HorizontalDivider()
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.device_rename)) },
                         leadingIcon = { Icon(Icons.Outlined.Edit, null) },

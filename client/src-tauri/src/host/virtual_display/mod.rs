@@ -11,9 +11,9 @@
 //! # 防窥模式
 //!
 //! 控制端打开防窥模式时（见 `airhand_proto::session` 的"防窥模式"），启用虚拟显示器，只留它在桌面上、撤下本机所有的
-//! 显示器（显示器没有信号，什么也看不到：开始菜单、UAC 确认框、锁屏、鼠标指针都在虚拟显示器上），挡住本机的键盘
-//! 鼠标（[`block`]）。控制端看到、操作的是虚拟显示器。macOS 上控制端看到、操作的还是本机的显示器，本机的显示器
-//! 调黑、盖上采集时去掉的黑窗口，挡住本机的键盘鼠标（见 [`curtain`]）。
+//! 显示器（显示器没有信号，什么也看不到：开始菜单、UAC 确认框、锁屏、鼠标指针都在虚拟显示器上）。控制端看到、操作的是
+//! 虚拟显示器。macOS 上控制端看到、操作的还是本机的显示器，本机的显示器调黑、盖上采集时去掉的黑窗口。
+//! 两种平台上本机的键盘鼠标都照常能用（[`block`]、[`curtain`] 只看着有没有人用），本机的人是在盲操作。
 //!
 //! * 整台被控端一份：哪个控制端打开的都一样，哪一个都能关；
 //! * 打开它的控制端都走了：接着开着，远程控制结束了才关掉（[`release_privacy`]，见 `host::ending`）——
@@ -21,6 +21,9 @@
 //!   本机屏幕不会在重连的间隙里露出来）。控制端断线之后本机有人按键、点鼠标（或者按了之后不久控制端
 //!   断线了：手机上划掉了应用）就不等它重连，马上锁屏、关掉防窥（[`block`]、[`curtain`] 告诉 `host::ending`）。
 //!   本机的人想结束还连着的控制端开的防窥：断开网络，过一会儿会话断了，再按一下键（锁着屏）；或者重启电脑；
+//! * **挂机**（控制端打开，[`Lease::set_hold`]）：打开它的控制端都走了之后防窥一直开着，不锁屏、不自动关闭
+//!   （[`host::ending`] 不再调用 [`release_privacy`]）。被控端上连按 5 次 Esc（[`end_hold`]）、控制端关掉防窥、
+//!   或者被控端退出，都会解除；挂机自己不会打开防窥；
 //! * 关掉时停用虚拟显示器，按 Windows 记着的设置恢复本机的显示器（改设置时从不存进 Windows 的显示设置数据库，
 //!   见 [`topology`]）。进程意外退出、断电重启之后，下次启动时恢复（[`recover`]）。macOS 上进程退出时系统自己
 //!   恢复（gamma 表、窗口、事件监听都是这个进程的）；
@@ -31,7 +34,7 @@
 //! 用的是 MttVDD（Virtual Display Driver），随安装包带着，为所有用户安装时问用户要不要装（见 [`device`]）。
 //! 没装、或者 Airhand 不是为所有用户安装的（没有权限启用、停用设备）时都用不了：补屏不做，防窥是
 //! [`PrivacyState::Unavailable`]。macOS 用系统自带的（私有的）`CGVirtualDisplay`，不用装什么；macOS 的防窥
-//! 要"辅助功能"权限（挡住本机的键盘鼠标），没有时是 [`PrivacyState::Unavailable`]。Linux 没有防窥（不发防窥的
+//! 要"辅助功能"权限（事件监听要它），没有时是 [`PrivacyState::Unavailable`]。Linux 没有防窥（不发防窥的
 //! 状态，控制端不显示这个开关）。
 //!
 //! 别的地方用的是 [`join`] 得到的 [`Lease`]：每个会话一个，会话结束时丢掉。
@@ -62,7 +65,7 @@ use tokio::sync::watch;
 const HAS_PRIVACY: bool = cfg!(any(windows, target_os = "macos"));
 
 /// 打开防窥的控制端都走了之后，防窥最多再开这么久。平时不到这么久就关了（[`release_privacy`]），这是兜底：
-/// 万一没人叫它，本机的显示器也不会一直黑着、键盘鼠标一直不能用
+/// 万一没人叫它，本机的显示器也不会一直黑着（Windows 上本机的键盘鼠标也不会一直不能用）
 const PRIVACY_HOLD_MAX: Duration = Duration::from_secs(90);
 /// 最后一个会话结束之后，补屏的虚拟显示器再留这么久（等断线重连）
 #[cfg(any(windows, target_os = "macos"))]
@@ -88,11 +91,13 @@ impl Default for Mode {
     }
 }
 
-/// 防窥模式现在怎么样（整台被控端一份，发给每个控制端：`HostMsg::Privacy`）
+/// 防窥模式现在怎么样（整台被控端一份，发给每个控制端：`HostMsg::Privacy`、`HostMsg::PrivacyHold`）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Privacy {
     pub state: PrivacyState,
     pub detail: Option<String>,
+    /// 挂机开着没有（见模块说明）
+    pub hold: bool,
 }
 
 struct Hub {
@@ -112,6 +117,8 @@ struct Wanted {
     holders: HashSet<u64>,
     /// 打开防窥的会话都结束了：接着开着，直到 [`release_privacy`]（最多到这个时刻，见模块说明）
     linger: Option<Instant>,
+    /// 挂机：打开防窥的会话都结束了之后一直开着（[`Lease::set_hold`] 打开，[`end_hold`]、关掉防窥、[`fail`] 时解除）
+    hold: bool,
     /// 最后一个会话结束的时刻
     idle_since: Option<Instant>,
     /// 被控端在运行、开着"不自动睡眠"（macOS）：没有会话也预备着虚拟显示器（见 `set_ready`）
@@ -136,7 +143,7 @@ struct Wanted {
 
 impl Wanted {
     fn privacy(&self, now: Instant) -> bool {
-        !self.holders.is_empty() || self.linger.is_some_and(|t| now < t)
+        !self.holders.is_empty() || self.linger.is_some_and(|t| self.hold || now < t)
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -165,6 +172,7 @@ static HUB: LazyLock<Hub> = LazyLock::new(|| Hub {
     privacy: watch::Sender::new(Privacy {
         state: PrivacyState::Unavailable,
         detail: None,
+        hold: false,
     }),
     displays: watch::Sender::new(0),
 });
@@ -195,7 +203,11 @@ fn publish(w: &Wanted) {
     } else {
         (PrivacyState::Off, None)
     };
-    let p = Privacy { state, detail };
+    let p = Privacy {
+        state,
+        detail,
+        hold: w.hold,
+    };
     HUB.privacy.send_if_modified(|old| {
         let changed = *old != p;
         *old = p;
@@ -210,6 +222,7 @@ fn fail(detail: String) {
     let mut w = HUB.wants.lock().unwrap();
     w.holders.clear();
     w.linger = None;
+    w.hold = false;
     w.failed = Some(detail);
     publish(&w);
 }
@@ -256,7 +269,19 @@ pub fn join(session_id: u64) -> Lease {
 }
 
 impl Lease {
-    /// 控制端打开 / 关闭防窥模式。不能用、不允许时什么也不做（状态里已经说了为什么）
+    /// 转为仅观看时只撤销本会话的防窥请求，不取消其他控制端的防窥。
+    pub(super) fn release_control(&self) {
+        let mut w = HUB.wants.lock().unwrap();
+        w.holders.remove(&self.session_id);
+        if w.holders.is_empty() && !w.hold {
+            w.linger = None;
+        }
+        publish(&w);
+        w.poke();
+    }
+
+    /// 控制端打开 / 关闭防窥模式。不能用、不允许时什么也不做（状态里已经说了为什么）。
+    /// 关掉时挂机也解除（见模块说明）
     pub fn set_privacy(&self, on: bool) {
         let mut w = HUB.wants.lock().unwrap();
         if !w.privacy_possible() || !allowed() || !w.sessions.contains(&self.session_id) {
@@ -268,11 +293,31 @@ impl Lease {
             w.holders.insert(self.session_id);
         } else {
             w.holders.clear();
+            w.hold = false;
         }
         tracing::info!(
             session_id = self.session_id,
             on,
             "the controller switched privacy mode"
+        );
+        publish(&w);
+        w.poke();
+    }
+
+    /// 控制端打开 / 关闭挂机：远程控制结束后防窥一直开着（见模块说明）。不能用、不允许时什么也不做
+    pub fn set_hold(&self, on: bool) {
+        let mut w = HUB.wants.lock().unwrap();
+        if !w.privacy_possible() || !allowed() || !w.sessions.contains(&self.session_id) {
+            return;
+        }
+        if w.hold == on {
+            return;
+        }
+        w.hold = on;
+        tracing::info!(
+            session_id = self.session_id,
+            on,
+            "the controller switched the privacy hold"
         );
         publish(&w);
         w.poke();
@@ -317,14 +362,34 @@ impl Drop for Lease {
 }
 
 /// 远程控制结束了（或者打开防窥的控制端走了、不会回来了，见 `host::ending`）：打开防窥的会话都不在的话，
-/// 防窥马上关掉。还有会话开着它（例如断线的控制端带着它重连上了）时什么也不做
+/// 防窥马上关掉。还有会话开着它（例如断线的控制端带着它重连上了）、或者挂着机时什么也不做
 pub fn release_privacy() {
     let mut w = HUB.wants.lock().unwrap();
-    if !w.holders.is_empty() || w.linger.is_none() {
+    if !w.holders.is_empty() || w.linger.is_none() || w.hold {
         return;
     }
     w.linger = None;
     tracing::info!("privacy mode ends with the remote control");
+    publish(&w);
+    w.poke();
+}
+
+/// 挂着机没有（`host::ending` 结束远程控制时看它：不锁屏、不退出防窥）
+pub fn hold() -> bool {
+    HUB.wants.lock().unwrap().hold
+}
+
+/// 退出挂机（被控端上连按 5 次 Esc，见 `host::ending`）：不再一直开着防窥；没有控制端开着它的话马上退出防窥
+pub fn end_hold() {
+    let mut w = HUB.wants.lock().unwrap();
+    if !w.hold {
+        return;
+    }
+    w.hold = false;
+    if w.holders.is_empty() {
+        w.linger = None;
+    }
+    tracing::info!("the privacy hold ended");
     publish(&w);
     w.poke();
 }
@@ -402,7 +467,7 @@ pub fn recover() {
     }
 }
 
-/// 进程退出：恢复原样（停用虚拟显示器、放回本机的显示器、放开键盘鼠标；macOS 撤掉补屏的虚拟显示器），最多等几秒
+/// 进程退出：恢复原样（停用虚拟显示器、放回本机的显示器、放开键盘鼠标；macOS 撤掉事件监听和补屏的虚拟显示器），最多等几秒
 pub fn shutdown() {
     let mut w = HUB.wants.lock().unwrap();
     if !w.running {
@@ -430,13 +495,34 @@ fn sessions() -> std::collections::HashMap<u64, bool> {
 mod tests {
     use super::*;
 
+    /// 挂机：打开防窥的控制端走了之后防窥一直开着（平时最多再开 [`PRIVACY_HOLD_MAX`]）；挂机自己不会打开防窥
+    #[test]
+    fn the_hold_keeps_privacy_on() {
+        let now = Instant::now();
+        let mut w = Wanted::default();
+        w.hold = true;
+        assert!(!w.privacy(now));
+
+        w.holders.insert(1);
+        assert!(w.privacy(now));
+        // 打开它的控制端走了
+        w.holders.clear();
+        w.linger = Some(now + PRIVACY_HOLD_MAX);
+        assert!(w.privacy(now + PRIVACY_HOLD_MAX * 2));
+
+        // 没有挂机：到时刻就关
+        w.hold = false;
+        assert!(!w.privacy(now + PRIVACY_HOLD_MAX));
+        assert!(w.privacy(now));
+    }
+
     /// 开不了防窥（Windows 没装驱动、没有权限，macOS 没有"辅助功能"权限）：开关防窥什么也不做，会话进出照常记着
     #[test]
     fn without_the_driver_nothing_happens() {
         let a = join(9001);
         let b = join(9002);
         if HUB.wants.lock().unwrap().privacy_possible() {
-            // 这台电脑装了驱动、测试又有管理员权限（macOS：终端有辅助功能权限）：不在这里黑屏、挡住键盘鼠标
+            // 这台电脑装了驱动、测试又有管理员权限（macOS：终端有辅助功能权限）：不在这里黑屏
             return;
         }
         a.set_privacy(true);

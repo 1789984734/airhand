@@ -9,9 +9,9 @@
 //!   仅为当前用户安装时（见 `winsvc::user`）没有系统服务，和调试构建直接运行时一样，被控端在本进程里运行。
 //!   macOS / Linux 的被控端一直在本进程里运行；
 //! * macOS 的登录时自动启动是系统的登录项（见 [`login_item`]），第一次从"应用程序"文件夹运行时默认打开；
-//! * 配置和数据只有一个 `config.toml`（见 [`config`]）：服务器设置、本机的控制码、控制台的"我的设备"
+//! * `config.toml`（见 [`config`]）保存服务器设置、本机的控制码、控制台的"我的设备"
 //!   （见 [`devices`]）。Windows 在安装目录，macOS 在 `~/Library/Application Support/app.airhand.client/`，
-//!   Linux 在 `~/.config/airhand/`；被删掉了会自动重新生成。其余运行时产生的文件退出时删除（见 [`ephemeral`]）；
+//!   Linux 在 `~/.config/airhand/`；被删掉了会自动重新生成。主页背景单独存放，临时文件退出时删除（见 [`ephemeral`]）；
 //! * 界面支持中文 / 英文，默认跟随系统语言，选过的记在 `config.toml` 里（见 [`i18n`]）；
 //! * macOS 可以在远程控制时暂停 AWDL（隔空投送等用的 Wi-Fi 直连），走 Wi-Fi 时不再周期性地卡顿（见 `awdl`）；
 //! * 自动检查更新（GitHub Releases，正式版 / 预发布版两个通道），托盘菜单、控制台里一键更新（见 [`update`]）。
@@ -43,6 +43,7 @@ mod tray;
 #[cfg(target_os = "macos")]
 mod uninstall;
 mod update;
+mod wallpaper;
 #[cfg(windows)]
 mod winsvc;
 
@@ -84,6 +85,33 @@ pub struct AppState {
     updater: std::sync::OnceLock<update::Updater>,
     /// 主窗口的外观（见 [`theme`]）
     theme: Mutex<theme::Theme>,
+    /// 控制台关闭再打开时沿用上次的控制端偏好。
+    software_cursor: AtomicBool,
+    play_remote_sound: AtomicBool,
+}
+
+#[cfg(windows)]
+impl AppState {
+    /// 为所有用户安装时，配置文件只能由服务写。只有管道重连时会补发的偏好允许离线排队。
+    fn send_to_service(&self, msg: winsvc::ipc::ToAgent) -> Result<(), Problem> {
+        use winsvc::ipc::ToAgent;
+        let connected = self.hub.borrow().service.is_some_and(|s| s.connected);
+        let queued = matches!(
+            msg,
+            ToAgent::SetTheme { .. }
+                | ToAgent::SetSoftwareCursor { .. }
+                | ToAgent::SetPlayRemoteSound { .. }
+        );
+        match &self.services.lock().unwrap().host {
+            Some(Hosting::Service(link)) if connected || queued => {
+                link.send(msg);
+                Ok(())
+            }
+            _ => Err(Problem::failed(
+                "the Airhand service isn't reachable from this session",
+            )),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -258,12 +286,26 @@ fn show_console_window(app: &AppHandle) {
         return;
     }
     let app = app.clone();
-    let theme = *app.state::<AppState>().theme.lock().unwrap();
+    let state = app.state::<AppState>();
+    let theme = *state.theme.lock().unwrap();
+    let software_cursor = state.software_cursor.load(Ordering::Relaxed);
+    let play_remote_sound = state.play_remote_sound.load(Ordering::Relaxed);
     // Windows 上在主线程同步创建 WebView2 可能死锁，放到异步任务中创建
     tauri::async_runtime::spawn(async move {
         let handle = app.clone();
         let builder =
             WebviewWindowBuilder::new(&app, CONSOLE, WebviewUrl::App("index.html".into()))
+                // 控制台用临时数据目录，WebView 记不住授权。用户在连接里主动打开转发后，
+                // 只对控制台页面免去 WebView 的重复询问，系统的隐私权限仍然生效。
+                .on_permission_request(|view, kind| {
+                    if matches!(kind, PermissionKind::Microphone | PermissionKind::Camera)
+                        && console::is_console_page(&view)
+                    {
+                        PermissionResponse::Allow
+                    } else {
+                        PermissionResponse::Default
+                    }
+                })
                 // 把对方的一个显示器放到单独的窗口里（见 popout）
                 .on_new_window(move |url, features| popout::on_new_window(&handle, url, features));
         // WebView2 / WebKitGTK 需要一个数据目录（放在临时目录里，用完删除，见 ephemeral）；
@@ -280,9 +322,11 @@ fn show_console_window(app: &AppHandle) {
         };
         let builder = builder
             .title(console_title())
-            // 首屏就用当前语言和外观（之后语言的切换通过 lang-changed 事件通知，外观由界面自己切换）
+            // WebView 数据目录是临时的，建窗时注入当前设置，在第一次连接前就能读到。
             .initialization_script(format!(
-                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?};",
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; \
+                 window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor}; \
+                 window.__AIRHAND_PLAY_REMOTE_SOUND__ = {play_remote_sound};",
                 i18n::current().code(),
                 theme.code()
             ))
@@ -312,7 +356,8 @@ fn show_console_window(app: &AppHandle) {
                 if theme.dark().is_none()
                     && let Ok(t) = w.theme()
                 {
-                    let _ = w.set_background_color(Some(theme::background(t == tauri::Theme::Dark)));
+                    let _ =
+                        w.set_background_color(Some(theme::background(t == tauri::Theme::Dark)));
                 }
                 let _ = w.set_focus();
             }
@@ -328,7 +373,7 @@ fn console_title() -> String {
     "Airhand".into()
 }
 
-/// 主窗口里换了外观：窗口本身跟着换（macOS 的标题栏、窗口的底色），记进 config.toml
+/// 主窗口里换了外观：托盘立即记住，窗口本身跟着换（macOS 的标题栏、窗口的底色）。
 fn apply_theme(app: &AppHandle, theme: theme::Theme) {
     let state = app.state::<AppState>();
     *state.theme.lock().unwrap() = theme;
@@ -341,18 +386,6 @@ fn apply_theme(app: &AppHandle, theme: theme::Theme) {
             let _ = w.set_background_color(Some(theme::background(dark)));
         }
     }
-    #[cfg(windows)]
-    if state.service_mode {
-        if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
-            link.send(winsvc::ipc::ToAgent::SetTheme { theme });
-        }
-        return;
-    }
-    std::thread::spawn(move || {
-        if let Err(e) = config::save_theme(theme) {
-            warn!("can't save the theme: {e:#}");
-        }
-    });
 }
 
 /// 切换界面语言（托盘菜单或控制台），记进配置文件：选过一次之后不再跟随系统语言。
@@ -461,8 +494,14 @@ enum Action {
     SetLockOnEnd {
         on: bool,
     },
+    SetViewOnly {
+        on: bool,
+    },
     SetRemoteTerminal {
         on: bool,
+    },
+    EndTerminal {
+        number: u32,
     },
     /// macOS：不自动睡眠
     SetPreventSleep {
@@ -472,6 +511,9 @@ enum Action {
     SetAutostart {
         on: bool,
     },
+    /// macOS：打开“设置 → 本机”或从系统设置切回来时，重新读取登录项
+    #[cfg(target_os = "macos")]
+    RefreshAutostart,
     /// Windows 安装版：启动被控端服务
     StartService,
     /// macOS：远程控制时暂停隔空投送
@@ -501,7 +543,7 @@ enum PermissionPane {
 
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 fn do_action(app: &AppHandle, action: Action) {
-    info!(?action, "action from the main window");
+    info!(?action, "app action");
     let state = app.state::<AppState>();
     match action {
         Action::KickAll | Action::NewCode => {
@@ -528,17 +570,37 @@ fn do_action(app: &AppHandle, action: Action) {
                 h.set_lock_on_end(&state.hub, on);
             }
         }
+        Action::SetViewOnly { on } => {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                match h {
+                    Hosting::InProcess(host) => {
+                        let gate = host.gate().clone();
+                        std::thread::spawn(move || gate.set_view_only(on));
+                    }
+                    #[cfg(windows)]
+                    Hosting::Service(link) => link.send(winsvc::ipc::ToAgent::SetViewOnly { on }),
+                }
+            }
+        }
         Action::SetRemoteTerminal { on } => {
             if let Some(h) = &state.services.lock().unwrap().host {
                 h.set_remote_terminal(&state.hub, on);
             }
         }
+        Action::EndTerminal { number } => match &state.services.lock().unwrap().host {
+            Some(Hosting::InProcess(_)) => host::terminal::host().terminate(number),
+            #[cfg(windows)]
+            Some(Hosting::Service(link)) => link.send(winsvc::ipc::ToAgent::EndTerminal { number }),
+            None => {}
+        },
         Action::SetPreventSleep { on } => {
             if let Some(h) = &state.services.lock().unwrap().host {
                 h.set_prevent_sleep(&state.hub, on);
             }
         }
         Action::SetAutostart { on } => set_autostart(app, on),
+        #[cfg(target_os = "macos")]
+        Action::RefreshAutostart => refresh_login_item(state.hub.clone()),
         Action::StartService => {
             #[cfg(windows)]
             std::thread::spawn(|| {
@@ -547,7 +609,8 @@ fn do_action(app: &AppHandle, action: Action) {
                 }
             });
         }
-        Action::SetPauseAwdl { on } => {
+        Action::SetPauseAwdl { on } =>
+        {
             #[cfg(target_os = "macos")]
             if awdl::enabled() != on {
                 awdl::toggle(app);
@@ -565,11 +628,11 @@ fn do_action(app: &AppHandle, action: Action) {
             });
         }
         Action::Uninstall => {
-            // 对话框是模态的：等这次命令处理完，再在主线程上弹出来
+            // 对话框是模态的：等菜单事件或窗口命令处理完，再在主线程上弹出来
             #[cfg(target_os = "macos")]
-            if login_item::bundle().is_some() {
+            if status::can_uninstall() {
                 let handle = app.clone();
-                let _ = app.run_on_main_thread(move || uninstall_app(&handle));
+                dispatch2::DispatchQueue::main().exec_async(move || uninstall_app(&handle));
             }
         }
         Action::Quit => quit(app),
@@ -602,8 +665,7 @@ fn set_autostart(app: &AppHandle, on: bool) {
     #[cfg(target_os = "macos")]
     {
         let hub = app.state::<AppState>().hub.clone();
-        // 会经 XPC 问系统，不在主线程上等。要在系统设置里允许时，打开的是系统设置
-        std::thread::spawn(move || match login_item::set(on, true) {
+        login_item::run_async(move || match login_item::set(on, true) {
             Ok(s) => {
                 info!(state = ?s, "open at login changed");
                 record_login_item(s);
@@ -653,14 +715,27 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             }
         }
         #[cfg(target_os = "macos")]
+        "repair_awdl" => do_action(app, Action::RepairAwdl),
+        #[cfg(target_os = "macos")]
         "receive_files" => {
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || clipfiles::macos::choose(&handle));
         }
         #[cfg(target_os = "macos")]
         "cancel_receive" => clipfiles::macos::cancel(),
+        #[cfg(target_os = "macos")]
+        "uninstall" => do_action(app, Action::Uninstall),
         "quit" => quit(app),
-        _ => {}
+        _ => {
+            let state = app.state::<AppState>();
+            // 执行前放开状态的读锁：安装隔空投送组件时会立即更新状态。
+            let action = tray::toggle_action(&state.hub.borrow(), id);
+            if let Some(action) = action {
+                do_action(app, action);
+                // 系统会自动翻转勾选。先按实际状态刷新，取消安装或保存失败也不会留下错误的勾。
+                state.hub.send_modify(|_| {});
+            }
+        }
     }
 }
 
@@ -712,17 +787,7 @@ async fn devices_save(
     // Windows 安装版：配置文件在安装目录里，由服务里的被控端维护（托盘没有写权限），经命名管道交给它写
     #[cfg(windows)]
     if state.service_mode {
-        let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
-        let sv = state.services.lock().unwrap();
-        return match &sv.host {
-            Some(Hosting::Service(link)) if connected => {
-                link.send(winsvc::ipc::ToAgent::SaveDevices { devices: list });
-                Ok(())
-            }
-            _ => Err(Problem::failed(
-                "the Airhand service isn't reachable from this session",
-            )),
-        };
+        return state.send_to_service(winsvc::ipc::ToAgent::SaveDevices { devices: list });
     }
     tauri::async_runtime::spawn_blocking(move || config::save_devices(&list))
         .await
@@ -750,28 +815,18 @@ async fn set_server_config(
 ) -> Result<config::ServerConfig, Problem> {
     let choice = config::ServerChoice::new(&server, &fingerprint)
         .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    if config::relays::contains(&config::relays::current(), &choice.server) {
+        return Err(Problem::failed("duplicate relay server"));
+    }
     // Windows 安装版：配置文件由服务里的被控端维护（托盘没有写权限），经命名管道交给它写、换服务器。
     // 它换好了在状态里告诉托盘，托盘这边（控制台）再换过去（见 winsvc::ipc 的 AgentStatus::server）
     #[cfg(windows)]
     if state.service_mode {
         let mut links = config::watch_link();
-        {
-            let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
-            let sv = state.services.lock().unwrap();
-            match &sv.host {
-                Some(Hosting::Service(link)) if connected => {
-                    link.send(winsvc::ipc::ToAgent::SetServer {
-                        server: choice.server.clone(),
-                        fingerprint: choice.fingerprint.clone(),
-                    })
-                }
-                _ => {
-                    return Err(Problem::failed(
-                        "the Airhand service isn't reachable from this session",
-                    ));
-                }
-            }
-        }
+        state.send_to_service(winsvc::ipc::ToAgent::SetServer {
+            server: choice.server.clone(),
+            fingerprint: choice.fingerprint.clone(),
+        })?;
         let applied = links.wait_for(|l| config::ServerChoice::of(l) == choice);
         if !matches!(
             tokio::time::timeout(Duration::from_secs(5), applied).await,
@@ -790,6 +845,40 @@ async fn set_server_config(
     server_config().await
 }
 
+/// 只改控制端的附加服务器，不触发主服务器的 watch_link 和被控端重连。
+#[tauri::command]
+#[cfg_attr(not(windows), allow(unused_variables))]
+async fn set_relays(
+    state: tauri::State<'_, AppState>,
+    mut relays: Vec<config::relays::Relay>,
+) -> Result<config::ServerConfig, Problem> {
+    config::relays::validate(&mut relays, &config::link().server).map_err(Problem::failed)?;
+    #[cfg(windows)]
+    if state.service_mode {
+        let mut changes = config::relays::watch();
+        state.send_to_service(winsvc::ipc::ToAgent::SaveRelays {
+            relays: relays.clone(),
+        })?;
+        let saved = changes.wait_for(|list| {
+            list.len() == relays.len() && list.iter().zip(&relays).all(|(a, b)| a.same_settings(b))
+        });
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(5), saved).await,
+            Ok(Ok(_))
+        ) {
+            return Err(Problem::failed(
+                "the Airhand service didn't save the relay servers",
+            ));
+        }
+        return server_config().await;
+    }
+    tauri::async_runtime::spawn_blocking(move || config::relays::save(relays))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(Problem::failed)?;
+    server_config().await
+}
+
 /// 主窗口切换界面语言
 #[tauri::command]
 fn set_language(app: AppHandle, lang: Lang) {
@@ -798,8 +887,70 @@ fn set_language(app: AppHandle, lang: Lang) {
 
 /// 主窗口切换外观（跟随系统 / 浅色 / 深色）
 #[tauri::command]
-fn set_theme(app: AppHandle, theme: theme::Theme) {
+async fn set_theme(app: AppHandle, theme: theme::Theme) -> Result<(), Problem> {
     apply_theme(&app, theme);
+    #[cfg(windows)]
+    if app.state::<AppState>().service_mode {
+        return app
+            .state::<AppState>()
+            .send_to_service(winsvc::ipc::ToAgent::SetTheme { theme });
+    }
+    tauri::async_runtime::spawn_blocking(move || config::save_theme(theme))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+#[tauri::command]
+async fn set_software_cursor(state: tauri::State<'_, AppState>, on: bool) -> Result<(), Problem> {
+    state.software_cursor.store(on, Ordering::Relaxed);
+    #[cfg(windows)]
+    if state.service_mode {
+        return state.send_to_service(winsvc::ipc::ToAgent::SetSoftwareCursor { on });
+    }
+    tauri::async_runtime::spawn_blocking(move || config::save_software_cursor(on))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+#[tauri::command]
+async fn set_play_remote_sound(state: tauri::State<'_, AppState>, on: bool) -> Result<(), Problem> {
+    state.play_remote_sound.store(on, Ordering::Relaxed);
+    #[cfg(windows)]
+    if state.service_mode {
+        return state.send_to_service(winsvc::ipc::ToAgent::SetPlayRemoteSound { on });
+    }
+    tauri::async_runtime::spawn_blocking(move || config::save_play_remote_sound(on))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+/// 控制台自己的显示偏好（画面增强、本地光标、滚屏方式、新连接默认的防窥模式 / 剪贴板同步，见
+/// [`config::ConsolePrefs`]）：读的是现在的配置文件
+#[tauri::command]
+fn console_prefs() -> config::ConsolePrefs {
+    config::console_prefs()
+}
+
+/// 控制台里换了显示偏好：写进 config.toml。Windows 安装版：配置文件在安装目录里，由服务里的被控端维护
+/// （托盘没有写权限），经命名管道交给它写
+#[tauri::command]
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn set_console_prefs(state: tauri::State<'_, AppState>, prefs: config::ConsolePrefs) {
+    #[cfg(windows)]
+    if state.service_mode {
+        if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+            link.send(winsvc::ipc::ToAgent::SetConsolePrefs { prefs });
+        }
+        return;
+    }
+    std::thread::spawn(move || {
+        if let Err(e) = config::save_console_prefs(&prefs) {
+            warn!("can't save the console preferences: {e:#}");
+        }
+    });
 }
 
 /// 主窗口里"本机"显示的（之后的变化是 `host-changed` 事件）
@@ -811,6 +962,33 @@ fn host_state(state: tauri::State<'_, AppState>) -> status::HostView {
 fn host_view(state: &AppState) -> status::HostView {
     let hosting = state.services.lock().unwrap().host.is_some();
     status::HostView::of(&state.hub.borrow(), hosting)
+}
+
+/// 仅主窗口可查看本机终端，不走控制端 WebSocket，也不向其他窗口广播。
+#[tauri::command]
+async fn read_terminal(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    number: u32,
+    offset: u64,
+) -> Result<Option<host::terminal::TerminalChunk>, Problem> {
+    if window.label() != CONSOLE {
+        return Err(Problem::NoSession);
+    }
+    #[cfg(windows)]
+    if state.service_mode {
+        let reply = match &state.services.lock().unwrap().host {
+            Some(Hosting::Service(link)) => link.read_terminal(number, offset),
+            _ => return Err(Problem::NoSession),
+        };
+        return tokio::time::timeout(Duration::from_secs(3), reply)
+            .await
+            .map_err(Problem::failed)?
+            .map_err(Problem::failed);
+    }
+    #[cfg(not(windows))]
+    let _ = state;
+    Ok(host::terminal::read(number, offset))
 }
 
 /// 主窗口里对本机和 Airhand 本身的操作（见 [`Action`]）
@@ -889,6 +1067,11 @@ fn popout_close(app: AppHandle, label: String) -> Result<(), Problem> {
         Some(w) => w.destroy().map_err(Problem::failed),
         None => Ok(()),
     }
+}
+
+#[tauri::command]
+fn popout_app(app: AppHandle, label: String, action: popout::AppAction) -> Result<(), Problem> {
+    popout::app_action(&app, &label, action).map_err(Problem::failed)
 }
 
 /// 自动更新的状态（控制台的设置里显示；之后的变化是 `update-changed` 事件）
@@ -1032,18 +1215,21 @@ pub fn run() {
             console: Default::default(),
             updater: Default::default(),
             theme: Mutex::new(config::settings().theme),
-        })
-        // 控制台的麦克风（把本机的麦克风发给对方，见 client/src/lib/mic.ts）：用户在连接里打开了才会用到，
-        // 直接允许，不再弹 WebView 自己的询问（控制台的数据目录是临时的，不然每次打开控制台都要问一遍）
-        .on_permission_request(|_, kind| match kind {
-            PermissionKind::Microphone => PermissionResponse::Allow,
-            _ => PermissionResponse::Default,
+            software_cursor: AtomicBool::new(config::settings().software_cursor),
+            play_remote_sound: AtomicBool::new(config::settings().play_remote_sound),
         })
         .invoke_handler(tauri::generate_handler![
             console_url,
             set_language,
             set_theme,
+            console_prefs,
+            set_console_prefs,
+            wallpaper::wallpaper_load,
+            wallpaper::wallpaper_save,
+            set_software_cursor,
+            set_play_remote_sound,
             host_state,
+            read_terminal,
             app_action,
             clipboard_text,
             set_fullscreen,
@@ -1053,10 +1239,12 @@ pub fn run() {
             popout_fullscreen,
             popout_focus,
             popout_close,
+            popout_app,
             devices_load,
             devices_save,
             server_config,
             set_server_config,
+            set_relays,
             update_status,
             update_check,
             update_install,
@@ -1156,8 +1344,12 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == CONSOLE && matches!(event, WindowEvent::Destroyed) {
-                on_console_destroyed(window.app_handle());
+            if window.label() != CONSOLE {
+                return;
+            }
+            match event {
+                WindowEvent::Destroyed => on_console_destroyed(window.app_handle()),
+                _ => {}
             }
         })
         .build(tauri::generate_context!())
@@ -1307,8 +1499,7 @@ fn start_service_link(_app: &AppHandle, _hub: &StatusHub) -> Hosting {
     unreachable!("the host only runs as a service on Windows")
 }
 
-/// macOS：用户在系统设置里授予 / 收回权限、打开 / 关掉登录时自动启动时刷新托盘菜单
-/// （菜单里有未授权的提示、登录时自动启动的勾选）。
+/// macOS：屏幕录制、辅助功能权限变化时刷新托盘和主页的未授权提示。
 #[cfg(target_os = "macos")]
 fn watch_permissions(hub: StatusHub) {
     tauri::async_runtime::spawn(async move {
@@ -1325,21 +1516,35 @@ fn watch_permissions(hub: StatusHub) {
                 last = now;
                 hub.send_modify(|_| {});
             }
-            // 问系统要几毫秒到几十毫秒（XPC），不占用异步运行时的线程
-            let Ok(item) = tokio::task::spawn_blocking(login_item::state).await else {
-                continue;
-            };
-            let before = hub.borrow().login_item;
-            // 还没查过（启动时由 login_item_startup 查）或者没变：不动
-            if before.is_none() || item == before {
-                continue;
-            }
-            info!(state = ?item, "open at login changed in System Settings");
-            if let Some(s) = item {
-                record_login_item(s);
-            }
-            hub.send_modify(|st| st.login_item = item);
         }
+    });
+}
+
+/// macOS：再查一次登录时自动启动的状态（用户在系统设置里改了之后）。设置里显示着这一项（见 `status::autostart`），
+/// 所以在用户要看的之前查：打开"设置 → 本机"或从系统设置切回来时（见 `Action::RefreshAutostart`）。
+///
+/// 不能定时查：`status()` 每次都经 XPC 让系统（backgroundtaskmanagementd）重新做一遍代码签名校验，
+/// 自签名（没有 Developer ID）的 App 永远通不过、结果也缓存不下来，等于每查一次就把整个二进制读一遍
+/// （现在约 12 MB；之前每 2 秒问一次，有人 11 小时读了 236 GB，sqlpxc/airhand#194）。
+/// 改完之后可以用 `log show --predicate 'process == "backgroundtaskmanagementd"'` 确认没有
+/// `effectiveItemDispositionWithAuditToken` / `SecKeyVerifySignature` 了。
+#[cfg(target_os = "macos")]
+fn refresh_login_item(hub: StatusHub) {
+    login_item::run_async(move || {
+        let before = hub.borrow().login_item;
+        // 还没查过（启动时由 login_item_startup 查）：不动
+        if before.is_none() {
+            return;
+        }
+        let item = login_item::state();
+        if item == before {
+            return;
+        }
+        info!(state = ?item, "open at login changed in System Settings");
+        if let Some(s) = item {
+            record_login_item(s);
+        }
+        hub.send_modify(|st| st.login_item = item);
     });
 }
 
@@ -1348,7 +1553,7 @@ fn watch_permissions(hub: StatusHub) {
 #[cfg(target_os = "macos")]
 fn login_item_startup(hub: StatusHub) {
     use login_item::State;
-    std::thread::spawn(move || {
+    login_item::run_async(move || {
         let mut state = login_item::state();
         if config::autostart_default_pending() {
             match state {

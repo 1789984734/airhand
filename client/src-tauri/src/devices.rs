@@ -9,6 +9,7 @@
 //! last_used = 2026-11-08T10:20:30Z
 //! quality = { fps = 30, bitrate_kbps = 4000, max_short = 1080, adaptive = true, codec = "h264" }
 //! mouse = "game"
+//! auto_privacy = true
 //! resume = "q83vEjRWeJCrze8SNFZ4kA=="
 //! host_key = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 //! ```
@@ -48,6 +49,9 @@ const MAX_CODE: usize = 1024;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
+    /// 控制码、重连凭证和主机公钥只属于这个中转服务器。旧记录属于主服务器。
+    #[serde(default)]
+    pub server: String,
     pub code: String,
     /// 用户起的名字（为空时显示对方的设备名）
     #[serde(default)]
@@ -74,6 +78,9 @@ pub struct Device {
     pub mouse: Option<String>,
     #[serde(default)]
     pub swap_ctrl_command: bool,
+    /// 新建普通控制会话时请求防窥；`None` 继承控制端的全局默认值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_privacy: Option<bool>,
 }
 
 /// 认识的鼠标模式（自动是默认，不记）
@@ -99,7 +106,7 @@ pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
     list.retain(|d| valid_code(&d.code));
     list.sort_by_key(|d| std::cmp::Reverse(d.last_used));
     let mut seen = std::collections::HashSet::new();
-    list.retain(|d| seen.insert(d.code.clone()));
+    list.retain(|d| seen.insert((d.server.clone(), d.code.clone())));
     list.truncate(MAX);
     for d in &mut list {
         d.name = clip(&d.name);
@@ -128,7 +135,13 @@ pub fn load() -> Vec<Device> {
         warn!("config.toml isn't valid TOML, can't read the saved devices");
         return Vec::new();
     };
-    let list = entries(&doc).into_iter().filter_map(open).collect();
+    let mut list: Vec<_> = entries(&doc).into_iter().filter_map(open).collect();
+    let primary = crate::config::configured_server(&doc);
+    for d in &mut list {
+        if d.server.is_empty() {
+            d.server = primary.to_owned();
+        }
+    }
     normalize(list)
 }
 
@@ -156,6 +169,10 @@ fn from_table(t: &Table) -> Option<Device> {
     }
     let alias = str_of("alias");
     Some(Device {
+        server: match t.get("server") {
+            Some(item) => item.as_str()?.trim().to_owned(),
+            None => String::new(),
+        },
         code,
         alias: (!alias.is_empty()).then_some(alias),
         name: str_of("name"),
@@ -177,6 +194,7 @@ fn from_table(t: &Table) -> Option<Device> {
             .and_then(mouse_mode)
             .map(Into::into),
         swap_ctrl_command: t.get("swap_ctrl_command").and_then(Item::as_bool) == Some(true),
+        auto_privacy: t.get("auto_privacy").and_then(Item::as_bool),
         host_key: t.get("host_key").and_then(Item::as_str).and_then(host_key),
     })
 }
@@ -196,6 +214,7 @@ fn quality_from(item: &Item) -> Option<QualitySettings> {
         codec,
         // 画不画光标跟着鼠标模式走（上面的 `mouse`），不算画质
         draw_cursor: false,
+        video_paused: false,
     })
 }
 
@@ -247,6 +266,12 @@ pub fn to_table(d: &Device) -> Option<Table> {
         return None;
     }
     let mut t = Table::new();
+    if !d.server.is_empty() {
+        if d.server.len() > 512 || d.server.chars().any(char::is_control) {
+            return None;
+        }
+        t["server"] = toml_edit::value(&d.server);
+    }
     t["code"] = toml_edit::value(code);
     t["name"] = toml_edit::value(clip(&d.name));
     if let Some(a) = d.alias.as_deref().map(clip).filter(|a| !a.is_empty()) {
@@ -272,6 +297,9 @@ pub fn to_table(d: &Device) -> Option<Table> {
     }
     if d.swap_ctrl_command {
         t["swap_ctrl_command"] = toml_edit::value(true);
+    }
+    if let Some(on) = d.auto_privacy {
+        t["auto_privacy"] = toml_edit::value(on);
     }
     if let Some(r) = &d.resume {
         t["resume"] = toml_edit::value(STANDARD.encode(r));
@@ -352,6 +380,7 @@ mod tests {
 
     fn device(code: &str, last_used: i64) -> Device {
         Device {
+            server: "a:4433".into(),
             code: code.into(),
             alias: None,
             name: format!("PC-{code}"),
@@ -365,11 +394,24 @@ mod tests {
                 adaptive: true,
                 codec: Codec::H265,
                 draw_cursor: false,
+                video_paused: false,
             }),
             mouse: Some("game".into()),
             swap_ctrl_command: true,
+            auto_privacy: Some(true),
             host_key: Some("ab".repeat(32)),
         }
+    }
+
+    #[test]
+    fn same_code_on_two_servers_keeps_both_devices() {
+        let a = device("123456", 1);
+        let b = Device {
+            server: "b:4433".into(),
+            last_used: 2,
+            ..a.clone()
+        };
+        assert_eq!(normalize(vec![a.clone(), b.clone(), a.clone()]), vec![b, a]);
     }
 
     #[test]
@@ -402,13 +444,26 @@ mod tests {
             quality: None,
             mouse: None,
             swap_ctrl_command: false,
+            auto_privacy: None,
             last_used: 0,
             host_key: None,
             ..d.clone()
         };
         let bare_table = to_table(&bare).unwrap();
         assert!(!bare_table.contains_key("swap_ctrl_command"));
+        assert!(!bare_table.contains_key("auto_privacy"));
         assert_eq!(from_table(&bare_table), Some(bare));
+        assert_eq!(serde_json::to_value(&d).unwrap()["autoPrivacy"], true);
+        for on in [true, false] {
+            let other = Device {
+                auto_privacy: Some(on),
+                ..d.clone()
+            };
+            assert_eq!(
+                from_table(&to_table(&other).unwrap()).unwrap().auto_privacy,
+                Some(on)
+            );
+        }
         assert!(t.to_string().contains("mouse = \"game\""));
         // 自动（默认）和不认识的鼠标模式不写进文件，读回来是自动
         for m in ["auto", "warp"] {

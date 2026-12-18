@@ -88,6 +88,8 @@ const BINARY_ACK: u8 = 1;
 const BINARY_MIC: u8 = 2;
 /// 二进制消息的类型：控制台这边复制的文件的内容（见模块说明的"剪贴板里的文件"）
 const BINARY_FILE: u8 = 3;
+/// `4 | sid u32 LE | generation u32 LE | baseline JPEG`
+const BINARY_CAMERA: u8 = 4;
 /// 服务 → 控制台的二进制消息里，这个通道号是剪贴板里的文件的内容（控制台不会把它选做会话的通道）
 pub const FILE_CHANNEL: u32 = u32::MAX;
 /// 文件的内容里"没有错误"
@@ -150,6 +152,17 @@ pub fn parse_mic(b: &Bytes) -> Option<(u32, Bytes)> {
         return None;
     };
     Some((u32::from_le_bytes([s0, s1, s2, s3]), b.slice(5..)))
+}
+
+fn parse_camera(b: &Bytes) -> Option<(u32, u32, Bytes)> {
+    if b.first() != Some(&BINARY_CAMERA)
+        || !(10..=9 + airhand_proto::session::MAX_CAMERA_JPEG).contains(&b.len())
+    {
+        return None;
+    }
+    let sid = u32::from_le_bytes(b[1..5].try_into().ok()?);
+    let generation = u32::from_le_bytes(b[5..9].try_into().ok()?);
+    Some((sid, generation, b.slice(9..)))
 }
 
 /// 控制台发来的文件内容 `3u8 | req u32 LE | 错误 u32 LE | 数据` → `(req, 结果)`
@@ -384,6 +397,8 @@ where
                         let _ = console.svc.ack(sid, stream, seq);
                     } else if let Some((sid, packet)) = parse_mic(&b) {
                         let _ = console.svc.mic(sid, packet);
+                    } else if let Some((sid, generation, jpeg)) = parse_camera(&b) {
+                        console.svc.camera(sid, generation, jpeg);
                     } else if let Some((req, data)) = parse_file(&b) {
                         console.local.reply(req, Reply::Data(data));
                     }
@@ -481,12 +496,14 @@ impl SessionUi for ConsoleUi {
     }
 }
 
+type RemoteFiles = Arc<Mutex<HashMap<(u32, u32), Arc<tokio::sync::Mutex<RemoteFile>>>>>;
+
 struct Console {
     svc: Arc<ControllerService>,
     /// 控制台这边复制的文件：被控端来取时问控制台
     local: Arc<LocalLink>,
     /// 控制台在读的被控端复制的文件：(sid, 控制台选的编号) → 文件
-    remote: Arc<Mutex<HashMap<(u32, u32), Arc<tokio::sync::Mutex<RemoteFile>>>>>,
+    remote: RemoteFiles,
     out: Outbox,
     info: Value,
     clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
@@ -652,12 +669,14 @@ impl Console {
                         .reply(req.id, Err(Problem::failed("too many pending connections")));
                     return;
                 }
-                // 终端会话不同步剪贴板（终端里的复制、粘贴由控制台自己处理）
+                // 只有普通远程桌面需要本机剪贴板。
                 let frontend = match self.clipboard {
-                    Some(new) if !opts.terminal => Frontend::Desktop {
-                        clipboard: new(),
-                        sync: clipboard,
-                    },
+                    Some(new) if !opts.terminal && !opts.application && !opts.view_only => {
+                        Frontend::Desktop {
+                            clipboard: new(),
+                            sync: clipboard,
+                        }
+                    }
                     _ => Frontend::Browser,
                 };
                 let (svc, out) = (self.svc.clone(), self.out.clone());
@@ -962,6 +981,7 @@ mod tests {
     fn parse_requests() {
         let r: Request = serde_json::from_value(json!({
             "id": 7, "cmd": "connect", "code": "123 456", "ch": 3, "audio": true, "clipboard": true,
+            "route": "preferDirect",
             "settings": { "fps": 60, "bitrateKbps": 8000, "maxShort": 1080, "adaptive": true, "codec": "av1" }
         }))
         .unwrap();
@@ -977,6 +997,10 @@ mod tests {
         };
         assert_eq!((code.as_str(), ch, clipboard), ("123 456", 3, true));
         assert_eq!(
+            opts.route,
+            airhand_proto::handshake::RoutePolicy::PreferDirect
+        );
+        assert_eq!(
             (opts.resume, opts.host_key, opts.pairing),
             (None, None, None)
         );
@@ -989,6 +1013,7 @@ mod tests {
                 adaptive: true,
                 codec: Codec::AV1,
                 draw_cursor: false,
+                video_paused: false,
             }
         );
         assert!(opts.audio);

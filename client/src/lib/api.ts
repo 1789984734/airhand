@@ -14,9 +14,14 @@ import { isTauri } from "@tauri-apps/api/core";
 import { tauriBackend } from "./backend/tauri";
 import { webBackend } from "./backend/web";
 import type { MediaView, ViewOutput } from "./console";
+import type { EnhanceLevel } from "./enhance";
 import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
+import type { ScrollStyle } from "./scroll-style";
 import type { ThemePref } from "./theme";
+import type { ToolbarEdge } from "./toolbar";
+import type { VisibilityWindow } from "./visibility";
+import type { Wallpaper } from "./wallpaper";
 
 export type Codec = "h264" | "h265" | "av1";
 
@@ -33,6 +38,8 @@ export interface QualitySettings {
    * （session.ts 的 effectiveSettings），保存的画质里没有它
    */
   drawCursor?: boolean;
+  /** 仅本次视频订阅；旧被控端忽略，按同一条设置里的低帧率和低码率发送。 */
+  videoPaused?: boolean;
 }
 
 /**
@@ -53,6 +60,22 @@ export interface DisplayInfo {
   height: number;
   primary: boolean;
 }
+
+export interface AppWindow {
+  id: number;
+  title: string;
+  width: number;
+  height: number;
+  /** 只有选中后的新被控端报告，坐标相对窗口左上角，不含桌面位置。 */
+  frame?: {
+    resizable: boolean;
+    maximized: boolean;
+    captionHeight: number;
+    drag: [number, number][];
+  };
+}
+
+export type ApplicationState = "choose" | "closed" | "locked" | "active" | "inactive" | "minimized" | "failed";
 
 /**
  * 一路画面看哪个显示器（airhand_proto::session::StreamView，见那里的"多屏"）：`display` 是 DisplayInfo.index，
@@ -102,6 +125,7 @@ export type Problem =
   | { kind: "peerIncompatible"; peer: number; ours: number }
   /** 要开远程终端，对方不提供（手机，或者对方关掉了"允许远程终端"）：不自动重连 */
   | { kind: "terminalUnavailable" }
+  | { kind: "applicationUnavailable" }
   // 会话
   | { kind: "hostEnded" }
   | { kind: "hostUnresponsive" }
@@ -148,8 +172,17 @@ export interface AppInfo {
   configPath?: string | null;
 }
 
+/** 只用于出站连接的附加服务器。名字可改，设备和信任记录按地址区分。 */
+export interface Relay {
+  name: string;
+  server: string;
+  fingerprint: string;
+  remembered?: string | null;
+}
+
 /** 中转服务器的设置（桌面版，与 Rust 的 config::ServerConfig 对应） */
 export interface ServerConfig {
+  relays: Relay[];
   /** 现在用的服务器地址 host:port */
   server: string;
   /** 固定的证书指纹（64 位小写十六进制）；"" = 不固定，第一次连接时记住服务器的证书 */
@@ -172,6 +205,21 @@ export interface HostController {
   safety: string | null;
   /** 开的是远程终端（不看画面） */
   terminal: boolean;
+  application: boolean;
+  viewOnly: boolean;
+}
+
+export interface LocalTerminal {
+  number: number;
+  name: string;
+  attached: boolean;
+}
+
+export interface TerminalChunk {
+  size: TermSize;
+  offset: number;
+  data: string; // base64 原始字节，交给 xterm 流式解码
+  more: boolean;
 }
 
 /**
@@ -196,6 +244,9 @@ export interface HostState {
   autostart: { on: boolean; enabled: boolean; note: "notInstalled" | "needsApproval" | null } | null;
   lockOnEnd: boolean | null;
   remoteTerminal: boolean | null;
+  /** 本机强制仅观看；旧版服务未提供此设置。 */
+  viewOnly: boolean | null;
+  terminals: LocalTerminal[];
   /** macOS：不自动睡眠 */
   preventSleep: boolean | null;
   /** macOS：远程控制时暂停隔空投送。problem：打开着却没做成（组件不见了 / 要更新 / 没能暂停） */
@@ -218,8 +269,11 @@ export type HostAction =
   | { cmd: "forgetPaired" }
   | { cmd: "setLockOnEnd"; on: boolean }
   | { cmd: "setRemoteTerminal"; on: boolean }
+  | { cmd: "setViewOnly"; on: boolean }
+  | { cmd: "endTerminal"; number: number }
   | { cmd: "setPreventSleep"; on: boolean }
   | { cmd: "setAutostart"; on: boolean }
+  | { cmd: "refreshAutostart" }
   | { cmd: "startService" }
   | { cmd: "setPauseAwdl"; on: boolean }
   | { cmd: "repairAwdl" }
@@ -230,6 +284,7 @@ export type HostAction =
 /** 桌面版：本机的被控端（见 src-tauri/src/status.rs 的 HostView） */
 export interface LocalHost {
   state(): Promise<HostState>;
+  readTerminal(number: number, offset: number): Promise<TerminalChunk | null>;
   /** 变了（包括在托盘菜单里操作的）。返回取消订阅的函数 */
   onChanged(cb: (s: HostState) => void): () => void;
   run(action: HostAction): Promise<void>;
@@ -243,6 +298,8 @@ export interface ServerSettings {
    * 会话自己重试。返回换好之后的设置
    */
   set(server: string, fingerprint: string): Promise<ServerConfig>;
+  setRelays(relays: Relay[]): Promise<ServerConfig>;
+  open(server: string): SessionLink & { dispose(): void };
 }
 
 /** 更新通道（与 Rust 的 update::Channel 对应）：正式版（默认）/ 也升级到预发布版（-rc.N） */
@@ -297,6 +354,7 @@ export interface Updates {
 
 /** "我的设备"里的一台：连接过的电脑（与 Rust 端 devices::Device 对应，保存在 config.toml 的 [[device]] 里） */
 export interface SavedDevice {
+  server: string;
   /** 6 位控制码 */
   code: string;
   /** 用户起的名字，null 表示用对方的设备名 */
@@ -314,6 +372,8 @@ export interface SavedDevice {
   mouse?: MouseMode | null;
   /** 操作这台 Mac 时互换物理 Ctrl 和 Command 键，默认关闭 */
   swapCtrlCommand?: boolean;
+  /** 新建普通控制会话时请求防窥；未设置时继承全局默认值。 */
+  autoPrivacy?: boolean | null;
   /** 对方的端到端加密公钥（64 位十六进制，第一次连上时记下）：之后只认它 */
   hostKey: string | null;
 }
@@ -336,11 +396,27 @@ export interface SessionInfo {
   safety: string;
 }
 
+export type RoutePolicy = "auto" | "preferDirect" | "relayOnly";
+
+/** 不把候选地址、端口或指纹送到界面。observed 是中转实际观测到的地址族位图。 */
+export interface RouteStats {
+  policy: RoutePolicy;
+  state: "waiting" | "punching" | "punchFailed" | "handshakeFailed" | "measuring" | "relayFaster"
+    | "direct" | "lost" | "relayOnly" | "noAnswer" | "unavailable" | "standby";
+  round: number;
+  localObserved: number | null;
+  peerObserved: number | null;
+  family: 4 | 6 | null;
+  relayMs: number | null;
+  directMs: number | null;
+}
+
 /**
  * 怎样连这台电脑（除了控制码），开始时的画质和声音。与 Rust 的 airhand_link::controller::ConnectOptions 对应，
  * 三种界面的 connect 都是这些字段加上控制码
  */
 export interface ConnectOptions {
+  route?: RoutePolicy;
   /** 重连凭证：之前连上时得到的，第一次连接时为 null */
   resume: ResumeToken | null;
   /** 之前记下的对方公钥：只认它（对不上是 hostKeyChanged） */
@@ -357,6 +433,14 @@ export interface ConnectOptions {
   privacy?: boolean;
   /** 终端会话（见 terminal.ts）：对方不传画面和声音，只开终端；不带是桌面会话 */
   terminal?: boolean;
+  application?: boolean;
+  /** 以仅观看开始，可在支持切换的会话中更改。 */
+  viewOnly?: boolean;
+}
+
+export interface AvailableTerminal {
+  number: number;
+  token: string;
 }
 
 /** 终端的大小（字符数，airhand_proto::terminal::TermSize） */
@@ -444,6 +528,7 @@ export type SystemAction =
   | "volumeUp"
   | "volumeDown";
 
+export type CameraState = "unsupported" | "available" | "ready" | "streaming" | "busy" | "noDriver" | "noPermission" | "failed";
 export type SessionEvent =
   | {
       type: "hello";
@@ -465,6 +550,7 @@ export type SessionEvent =
       actions: SystemAction[];
     }
   | { type: "displays"; displays: DisplayInfo[]; current: number; shown: number[] }
+  | { type: "applications"; state: ApplicationState; windows: AppWindow[]; firstSeq: number }
   | {
       type: "stats";
       fps: number;
@@ -477,8 +563,9 @@ export type SessionEvent =
       width: number;
       height: number;
       frames: number;
-      /** 画面是从直连来的（两台设备之间打通的路，不经过服务器） */
+      /** 被控端当前是否选用直连传输画面和声音，静止画面也会更新 */
       direct: boolean;
+      route?: RouteStats;
     }
   /** 第 stream 路画面的编码器 */
   | { type: "encoder"; stream: number; codec: Codec; name: string; hardware: boolean; width: number; height: number }
@@ -487,8 +574,13 @@ export type SessionEvent =
   | { type: "clipboard"; text: string }
   /** 被控端能不能接本机的麦克风：会话开始时一次，之后有变化再来；对方的版本旧时没有。detail：出错时的技术信息 */
   | { type: "mic"; state: MicState; detail: string | null }
+  | { type: "camera"; generation: number; state: CameraState }
+  | { type: "hostMute"; on: boolean; failed: boolean }
+  | { type: "viewOnly"; on: boolean; locked: boolean }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
   | { type: "privacy"; state: PrivacyState; detail: string | null }
+  /** 被控端挂机开着没有（远程控制结束后防窥一直开着、不锁屏）：会话开始时一次，之后有变化再来；对方的版本旧时没有 */
+  | { type: "privacyHold"; on: boolean }
   /** 被控端能不能接本机的手柄：会话开始时一次，之后有变化再来；对方不能接（手机、版本旧）时没有。detail：出错时的技术信息 */
   | { type: "gamepad"; state: GamepadSupport; detail: string | null }
   /** 游戏让第 pad 个手柄震动：大马达、小马达 0-255，照着震到下一次；都是 0 是停下 */
@@ -497,11 +589,13 @@ export type SessionEvent =
   | { type: "clipboardFiles"; clip: number; items: FileEntry[] }
   /** 剪贴板里的文件传不了（被控端那边的、这边的）：哪个文件、为什么 */
   | { type: "fileError"; name: string; error: FileError }
+  /** 新标签可以接回的终端，只包含属于本控制端且已断开的终端。 */
+  | { type: "terminalAvailable"; terminals: AvailableTerminal[] }
   /**
    * 终端开好了 / 接回来了（resumed）：token 是断线重连之后接回它用的，offset 是接下来的输出从第几个字节开始
    * （接回来的比要的晚：中间丢了一段）
    */
-  | { type: "terminalOpened"; term: number; token: string; offset: number; resumed: boolean }
+  | { type: "terminalOpened"; term: number; token: string; offset: number; resumed: boolean; number: number | null; replay: number }
   /** 终端的输出（解好的文字）。bytes：这些文字是几个字节，显示了就加到收到的位置上（确认、接回终端用） */
   | { type: "terminalOutput"; term: number; data: string; bytes: number }
   /** 终端里的程序退出了（输出都已经来了） */
@@ -554,14 +648,20 @@ export type Command =
   | { cmd: "keyframe"; sid: number; stream?: number }
   /** 只看被控端的第 index 个显示器 */
   | { cmd: "display"; sid: number; index: number }
+  | { cmd: "application"; sid: number; window: number | null; size?: [number, number] }
   /** 看被控端的哪几个显示器：第 i 项是第 i 路画面（多屏同时显示） */
   | { cmd: "view"; sid: number; streams: StreamView[] }
   /** 开启 / 关闭被控端的声音 */
   | { cmd: "audio"; sid: number; enabled: boolean }
+  | { cmd: "hostMute"; sid: number; on: boolean }
+  | { cmd: "viewOnly"; sid: number; on: boolean }
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */
   | { cmd: "mic"; sid: number; enabled: boolean }
-  /** 打开 / 关闭被控端的防窥模式（对方的显示器黑屏、键盘鼠标不起作用） */
+  | { cmd: "camera"; sid: number; generation: number }
+  /** 打开 / 关闭被控端的防窥模式（对方的显示器黑屏） */
   | { cmd: "privacy"; sid: number; on: boolean }
+  /** 打开 / 关闭被控端的挂机（远程控制结束后防窥一直开着、不锁屏；对方要支持） */
+  | { cmd: "privacyHold"; sid: number; on: boolean }
   /** 把这里复制的文本发给被控端（网页版：浏览器自己读剪贴板） */
   | { cmd: "clipboard"; sid: number; text: string }
   /** 打开 / 关闭剪贴板同步 */
@@ -583,11 +683,43 @@ export type Command =
 
 /** 桌面版的弹出窗口（Tauri 窗口，按 label 找到它，见 src-tauri/src/popout.rs） */
 export interface PopoutFrames {
+  app(label: string, action: AppWindowAction): Promise<void>;
   setFullscreen(label: string, on: boolean): Promise<void>;
   isFullscreen(label: string): Promise<boolean>;
   /** 把窗口拿到前面（最小化了的先还原） */
   focus(label: string): Promise<void>;
   close(label: string): Promise<void>;
+}
+
+/**
+ * 控制台自己的显示偏好（这台电脑怎么显示，和对方无关，见 store.ts）。
+ * 桌面版记在 config.toml（控制台的 WebView 不保存网页数据，localStorage 存不住；见 src-tauri/src/config.rs 的
+ * ConsolePrefs），网页版记在浏览器的 localStorage
+ */
+export interface ConsolePrefs {
+  enhance: EnhanceLevel;
+  localCursor: boolean;
+  scrollStyle: ScrollStyle;
+  /** 新连接一开始要不要对方开防窥模式 */
+  privacyDefault: boolean;
+  /** 新连接一开始同不同步剪贴板 */
+  clipboardSync: boolean;
+  /** 全屏时悬浮条从哪条屏幕边缘唤出 */
+  toolbarEdge: ToolbarEdge;
+}
+
+export type AppWindowAction =
+  | { type: "drag" | "minimize" }
+  | { type: "fit"; size: [number, number]; maximized: boolean };
+
+/** sid、画面通道和文件请求编号都只在这一条连接内唯一。 */
+export type SessionLink = Pick<Backend,
+  "view" | "connect" | "command" | "offerFiles" | "remoteList" | "remoteRead" | "remoteClose"
+  | "serverStatus" | "onServerStatus" | "onHostOnline">;
+
+export interface SessionTarget {
+  server: string;
+  link: SessionLink;
 }
 
 /** 控制台与控制端服务之间的通道。会话的部分两种运行方式共用（console.ts 的 ConsoleLink） */
@@ -621,6 +753,17 @@ export interface Backend {
   setLanguage(lang: Lang): Promise<void>;
   /** 记下选的外观（桌面版：config.toml，窗口本身也跟着换；网页版：localStorage）。界面由 theme.ts 切换 */
   setTheme(theme: ThemePref): Promise<void>;
+  /** 控制台自己的显示偏好（只有桌面版：config.toml；网页版用 localStorage，见 store.ts） */
+  readonly consolePrefs?: {
+    load(): Promise<ConsolePrefs>;
+    save(prefs: ConsolePrefs): Promise<void>;
+  };
+  /** 主页背景只保存在当前设备（桌面版按登录用户，网页版按浏览器）。 */
+  loadWallpaper(): Promise<Wallpaper>;
+  saveWallpaper(value: Wallpaper): Promise<void>;
+  /** 桌面版在 config.toml 里记住软件光标开关；网页版由 store 写入浏览器存储。 */
+  saveSoftwareCursor?(on: boolean): Promise<void>;
+  savePlayRemoteSound?(on: boolean): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */
@@ -672,6 +815,8 @@ export interface Backend {
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */
 export interface WindowFrame {
+  /** 不传 label 是控制台，传了是对应的弹出窗口。 */
+  visibilityWindow(label?: string): Promise<VisibilityWindow | null>;
   minimize(): Promise<void>;
   toggleMaximize(): Promise<void>;
   isMaximized(): Promise<boolean>;

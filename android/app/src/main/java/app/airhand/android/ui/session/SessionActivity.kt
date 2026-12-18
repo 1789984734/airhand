@@ -11,7 +11,6 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.WindowManager
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -63,6 +62,7 @@ import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
 import app.airhand.android.core.DisplayInfo
 import app.airhand.android.core.OsKind
+import app.airhand.android.ui.AirhandActivity
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.theme.AirhandTheme
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,7 +78,7 @@ import kotlinx.coroutines.launch
  *
  * 横屏还是竖屏跟着对方的画面走，手机上可以在菜单里换（见 [ScreenOrientation]）；电视一直横着。
  */
-class SessionActivity : ComponentActivity(), RemoteView.Host {
+class SessionActivity : AirhandActivity(), RemoteView.Host {
     private val app get() = AirhandApp.instance
     private var session: RemoteSession? = null
     private lateinit var view: RemoteView
@@ -112,7 +112,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             return
         }
         session = s
-        val tv = s.viewOnly || AirhandApp.isTv(this)
+        val tv = s.mode == RemoteSession.Mode.TV || AirhandApp.isTv(this)
         volumeControlStream = AudioManager.STREAM_MUSIC
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -124,12 +124,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
         view = RemoteView(this, this).apply {
-            interactive = !tv
-            if (tv) {
-                isFocusable = false
-                isFocusableInTouchMode = false
-                showCursor = false
-            }
+            interactive = !tv && !s.viewOnly
         }
         // 横竖屏：默认跟随手机重力感应自动旋转，也可在设置里关闭改为跟随对方画面方向，或菜单里手动切换；电视保持横屏
         if (AirhandApp.isTv(this)) {

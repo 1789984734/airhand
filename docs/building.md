@@ -10,7 +10,7 @@ The clients have the **relay server's address and certificate fingerprint** comp
 
 | System | Needs |
 |---|---|
-| All | A recent stable Rust (edition 2024), Node.js 20+, CMake (to build libopus) |
+| All | A recent stable Rust (edition 2024), Node.js 22.18+, CMake (to build libopus) |
 | Windows | Windows 10/11. WebView2 usually ships with the OS; if it's missing the installer downloads and installs it |
 | macOS | macOS 13 or later and the Xcode Command Line Tools with a macOS 14.2+ SDK for microphone forwarding (`xcode-select --install`); CMake can come from `brew install cmake` |
 | Linux | Tauri's dependencies, the PulseAudio, PipeWire, and GStreamer development files, and the GStreamer plugins used for hardware encoding and console decoding (see below) |
@@ -83,8 +83,8 @@ The output is under `client/src-tauri/target/release/`:
 ### macOS notes
 
 - For just the .app use `npm run tauri build -- --bundles app`; it is built for the machine's own architecture (arm64 on Apple silicon)
-- The app is only ad-hoc signed, not notarized: a copy downloaded or AirDropped to another Mac won't open ("damaged" / "can't be verified"; right-click → Open doesn't help either), so run `xattr -dr com.apple.quarantine /Applications/Airhand.app` once first
-- macOS remembers granted permissions by code signature, and an ad-hoc signature changes with every build: after rebuilding, remove Airhand in System Settings → Privacy & Security and grant the permissions again. For long-term use, put your own Developer ID in `signingIdentity` in `client/src-tauri/tauri.macos.conf.json`
+- The app is signed with a fixed self-signed certificate (`signingIdentity` in `client/src-tauri/tauri.macos.conf.json`), not with an Apple Developer ID and not notarized: a copy downloaded or AirDropped to another Mac won't open ("damaged" / "can't be verified"; right-click → Open doesn't help either), so run `xattr -dr com.apple.quarantine /Applications/Airhand.app` once first. Bundling needs that certificate in your keychain (import the .p12); CI gets it from the `MACOS_SIGN_CERT_BASE64` secret
+- macOS remembers granted permissions by code signature: as long as every build is signed with the same certificate the permissions carry over, while an ad-hoc signature changes with every build, so after such a rebuild remove Airhand in System Settings → Privacy & Security and grant the permissions again. Keep the certificate's .p12 safe: with a new certificate everything has to be granted again
 - Bundles are signed with the Hardened Runtime, using the entitlements in `client/src-tauri/Entitlements.plist`. Without `com.apple.security.device.audio-input`, macOS denies the microphone silently, without asking
 
 ## Android (APK)
@@ -98,13 +98,7 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 cargo install cargo-ndk
 ```
 
-The remote terminal's page uses the desktop console's xterm.js, so install the client's dependencies once (`client/node_modules`; `--omit=dev` is enough for this):
-
-```bash
-cd client && npm ci --omit=dev --ignore-scripts && cd ..
-```
-
-Then build in `android/` (Gradle first builds the Rust core in `android/native` with cargo-ndk, and copies `client/mobile-terminal` together with xterm.js into the app's assets). As on the desktop, the server address and fingerprint are compiled-in defaults that can be changed later in the app's Settings.
+Build in `android/`. Gradle uses cargo-ndk to build the Rust core in `android/native`, including the native terminal emulator. No desktop client dependencies are needed. As on the desktop, the server address and fingerprint are compiled-in defaults that can be changed later in the app's Settings.
 
 Windows (PowerShell):
 
@@ -133,3 +127,12 @@ This produces `android/app/build/outputs/apk/release/Airhand-<version>-release.a
 - **Signing**: with `AIRHAND_KEYSTORE` (plus `AIRHAND_KEYSTORE_PASSWORD`, `AIRHAND_KEY_ALIAS`, `AIRHAND_KEY_PASSWORD`) set, the APK is signed with your key; otherwise with this machine's debug key, which still installs fine. For APKs you hand out and update over time, always use the same key of your own
 - `./gradlew assembleDebug` builds a debug version (package `app.airhand.android.debug`, installable next to the release)
 - A malformed fingerprint fails the build (same rule as the desktop)
+
+## Releases from this fork
+
+This fork publishes its own packages with the release workflow (push a `vX.Y.Z` or `vX.Y.Z-rc.N` tag; see the top of `.github/workflows/release.yml`):
+
+- The packages are built with the **official default relay server address and certificate fingerprint**; a personal relay is never compiled in. To use your own relay, change the server address and fingerprint in the app's settings after installing.
+- **Android** is signed with this fork's own keystore (`ANDROID_KEYSTORE_*` secrets), always the same one, so a new APK installs over the old one and nothing is lost.
+- **macOS** is signed with this fork's own certificate (`MACOS_SIGN_CERT_BASE64` secret), always the same one, so the Screen & System Audio Recording and Accessibility permissions carry over to the new version.
+- **Always build on GitHub, never locally**: once the tag is pushed, the release workflow compiles every platform on GitHub-hosted runners. Don't run `tauri build` / `gradlew assembleRelease` on a development machine, and don't import the signing certificate or its private key into a local keychain. To update a machine, install the matching package from Releases over the old one.

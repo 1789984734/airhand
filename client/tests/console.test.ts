@@ -27,11 +27,12 @@ function linkHarness() {
   let worker: any;
   const sandbox: any = {
     console, JSON, performance, setTimeout, clearTimeout,
-    setInterval: () => 0,
+    setInterval: () => 0, clearInterval,
     ConsoleWorker: class {
       onmessage: ((e: { data: unknown }) => void) | null = null;
       constructor() { worker = this; }
       postMessage(m: any) { posted.push(m); }
+      terminate() { posted.push({ t: "terminated" }); }
     },
   };
   load("console.ts", sandbox, ["ConsoleLink", "LOST"]);
@@ -44,6 +45,15 @@ function linkHarness() {
 
 const settings = { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "h264" };
 const opts = { resume: null, hostKey: "ab".repeat(32), pairing: "482913", settings, audio: true };
+
+test("快速切换服务器：释放 Worker 后不使用迟到的 URL，也不再重连", async () => {
+  const h = linkHarness();
+  h.link.dispose();
+  h.link.dispose();
+  h.fromWorker({ t: "closed" });
+  await tick();
+  assert.deepEqual(h.posted.map((m) => m.t), ["terminated"]);
+});
 
 test("连接：先把 ch 绑到画面上再发 connect，回复之后告诉 Worker sid；事件按 ch 交给会话，结束时解绑", async () => {
   const h = linkHarness();
@@ -273,6 +283,22 @@ test("Worker：媒体包按 ch 交给画面，画面一到就确认（sid 还不
   assert.deepEqual(plain(w.posted.at(-1)!.m), { t: "closed" });
   ws.onmessage({ data: packet(6, media.VIDEO, 2) });
   assert.deepEqual(player.pushed, [9, 10, 11, 1]);
+});
+
+test("Worker：换应用后不显示旧窗口的在途帧，跨序号回绕也适用", () => {
+  const w = workerHarness();
+  w.toWorker({ t: "open", url: "ws://x" });
+  const ws = w.sockets[0];
+  ws.readyState = 1;
+  const canvas = { getContext: () => ({}) };
+  w.toWorker({ t: "view", id: 1, canvas });
+  w.toWorker({ t: "bind", ch: 3, id: 1 });
+  w.toWorker({ t: "sid", ch: 3, sid: 5 });
+  w.toWorker({ t: "canvas", id: 1, stream: 0, canvas, firstSeq: 2 });
+  for (const n of [0xffff_ffff, 0, 1, 2, 3, 1]) ws.onmessage({ data: packet(3, media.VIDEO, n) });
+  assert.deepEqual(w.players.at(-1).pushed, [2, 3]);
+  assert.equal(w.players[0].disposed, 1);
+  assert.ok(ws.sent.includes('{"cmd":"keyframe","sid":5}'));
 });
 
 test("Worker：关键帧不管是解码出错要的还是主线程要的，都在这里一起限流；还不知道 sid 时不要", async () => {

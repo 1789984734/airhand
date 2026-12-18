@@ -37,6 +37,11 @@ export const contract = {
       "sid": 3
     },
     {
+      "cmd": "application",
+      "sid": 3,
+      "window": 7
+    },
+    {
       "cmd": "view",
       "sid": 3,
       "streams": [
@@ -56,12 +61,32 @@ export const contract = {
       "sid": 3
     },
     {
+      "cmd": "hostMute",
+      "on": true,
+      "sid": 3
+    },
+    {
+      "cmd": "viewOnly",
+      "on": true,
+      "sid": 3
+    },
+    {
       "cmd": "mic",
       "enabled": true,
       "sid": 3
     },
     {
+      "cmd": "camera",
+      "generation": 7,
+      "sid": 3
+    },
+    {
       "cmd": "privacy",
+      "on": true,
+      "sid": 3
+    },
+    {
+      "cmd": "privacyHold",
       "on": true,
       "sid": 3
     },

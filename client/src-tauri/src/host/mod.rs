@@ -1,11 +1,15 @@
 //! 被控端服务：保持与服务器的连接（自动重连、取回原控制码），并为每个控制端请求启动会话。
 
+#[cfg(windows)]
+mod application;
 pub(crate) mod audio;
+pub(crate) mod camera;
 pub mod capture;
 pub(crate) mod clock;
 mod cursor;
 #[cfg(windows)]
 pub(crate) mod desktop;
+mod device_action;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod dock;
 pub mod encoder;
@@ -235,6 +239,7 @@ impl Drop for HostService {
     fn drop(&mut self) {
         // 中止任务会依次释放会话、QUIC 连接（自动向服务器发送关闭帧）
         self.task.abort();
+        terminal::kill_all();
     }
 }
 
@@ -252,6 +257,8 @@ async fn run(
         code: code.clone(),
     });
     let mut links = config::watch_link();
+    let host_terms = terminal::host();
+    let mut terminals = host_terms.subscribe();
     loop {
         let link = links.borrow_and_update().clone();
         {
@@ -278,6 +285,16 @@ async fn run(
                 tokio::select! {
                     // 不会结束（一直重连）
                     () = &mut host => break,
+                    Ok(()) = terminals.changed() => {
+                        let list = host_terms.list();
+                        events.hub.send_if_modified(|s| {
+                            if s.host.terminals == list {
+                                return false;
+                            }
+                            s.host.terminals = list;
+                            true
+                        });
+                    }
                     Some(cmd) = cmds.recv() => {
                         let _ = tx.send(cmd);
                     }
@@ -346,7 +363,7 @@ impl HostEvents for TrayStatus {
     }
 
     fn kicked(&self, cmd: HostCmd) {
-        // 断线后留着等控制端接回来的终端也结束（开着的随会话结束）
+        // 包括已经断开的终端
         terminal::kill_all();
         // 更换控制码：配对码也换一个，配对过的控制端全部忘掉（被断开的人不能拿着旧的配对连回来）
         if cmd == HostCmd::NewCode {

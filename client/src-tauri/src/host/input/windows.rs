@@ -3,6 +3,9 @@
 //! 注入在一个专用线程上进行：`SendInput` 只对调用线程所在的桌面有效，这个线程每次注入前都切到当前的输入桌面
 //!（UAC 确认框、锁屏所在的安全桌面也一样，见 [`crate::host::desktop`]）。所有会话共用这个线程，事件按顺序注入。
 
+mod window;
+pub(super) use window::WindowInput;
+
 use std::collections::HashSet;
 use std::sync::LazyLock;
 use std::sync::mpsc;
@@ -22,9 +25,28 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::keymap::{self, Key};
 
-/// 注入的每个事件都带着的记号（`dwExtraInfo`）：防窥模式挡住本机键盘鼠标时，只放过带着它的注入输入
+/// 注入的每个事件都带着的记号（`dwExtraInfo`）：防窥模式看着本机的键盘鼠标时，带着它的注入输入不算本机的人
 /// （见 `host::virtual_display` 的 `block`）。别的程序也能注入输入（屏幕键盘、按键精灵），只看"是不是注入的"不够
 pub(crate) const INJECTED: usize = 0x4169_7248; // "AirH"
+
+/// 按下的键或鼠标按钮（应用会话用，见 `window`）
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Control {
+    Key(Key),
+    Button(MouseButton),
+}
+
+impl Control {
+    fn fallback(self, down: bool) -> INPUT {
+        match self {
+            Self::Key(key) => key_input(key, down),
+            Self::Button(button) => {
+                let (flags, data) = button_flags(button, down);
+                mouse(flags, 0, 0, data)
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct WinInjector {

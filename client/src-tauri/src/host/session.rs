@@ -25,8 +25,8 @@ use airhand_link::host::{
 };
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
-    DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, QualitySettings, StreamView,
-    stricter_short,
+    CameraState, DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, QualitySettings,
+    StreamView, stricter_short,
 };
 use anyhow::Result;
 use bytes::Bytes;
@@ -35,6 +35,7 @@ use tokio::time::{Interval, MissedTickBehavior};
 use tracing::{info, warn};
 
 use super::audio::{self, AudioSubscription};
+use super::camera;
 use super::capture;
 use super::cursor::SharedCursor;
 use super::ending;
@@ -144,7 +145,7 @@ fn notice(n: Notice) -> HostMsg {
 }
 
 /// 列不出显示器时注入输入用的
-fn fallback_display() -> DisplayInfo {
+pub(super) fn fallback_display() -> DisplayInfo {
     DisplayInfo {
         index: 0,
         name: String::new(),
@@ -190,17 +191,36 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
         &*gate,
         VIDEO_QUEUE,
         audio::QUEUE,
+        |admitted, action| {
+            gate.admitted(session_id, ip, admitted);
+            super::device_action::run(action)
+        },
         |admitted, senders| {
             let identity = (gate.clone(), ip, admitted.clone());
-            if admitted.terminal {
+            use airhand_proto::handshake::SessionMode;
+            if admitted.mode == SessionMode::Terminal {
                 return Either::Right(super::terminal::TerminalSession::new(
                     session_id,
                     senders.out,
                     identity,
                 ));
             }
-            let mut desktop = Desktop::new(session_id, senders, slot, admitted.key);
+            #[cfg(windows)]
+            if admitted.mode == SessionMode::Application {
+                return Either::Left(Either::Right(super::application::Application::new(
+                    session_id, senders, slot, identity,
+                )));
+            }
+            let mut desktop = Desktop::new(
+                session_id,
+                senders,
+                slot,
+                admitted.key,
+                admitted.mode == SessionMode::ViewOnly,
+            );
             desktop.identity = Some(identity);
+            #[cfg(windows)]
+            let desktop = Either::Left(desktop);
             Either::Left(desktop)
         },
     )
@@ -217,6 +237,10 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
 /// 桌面版一个会话里的东西
 struct Desktop {
     session_id: u64,
+    /// 仅观看不接入本机输入设备和剪贴板；airhand-link 同时过滤请求和文件通道。
+    view_only: bool,
+    controller: gamepad::Controller,
+    gate: Option<Arc<DesktopGate>>,
     /// 认证完成后暂存，控制端确认了握手（[`Platform::confirmed`]）才发布为活动控制端。
     identity: Option<(
         Arc<DesktopGate>,
@@ -239,9 +263,10 @@ struct Desktop {
     /// 每一路画面的编码管线（第 `i` 项是第 `i` 路，一共 [`MAX_STREAMS`] 项）
     pipelines: Vec<Option<Pipeline>>,
     /// 注入输入的线程：注入可能很慢（X11 上输入文字），会话的任务不等它
-    injector: InjectorThread,
+    injector: Option<InjectorThread>,
     sound: Option<AudioSubscription>,
-    clip: ClipSync,
+    host_mute: Option<audio::mute::Lease>,
+    clip: Option<ClipSync>,
     clip_tick: Interval,
     /// 剪贴板里的文件（见 `airhand_link::files`）。
     files: Option<airhand_link::files::Files>,
@@ -250,6 +275,7 @@ struct Desktop {
     /// 缺少的系统权限（macOS），见 [`super::missing_permissions`]
     missing: (bool, bool),
     mic: Mic,
+    camera: Option<camera::Camera>,
     /// 虚拟显示器：补屏、防窥（见 [`virtual_display`]）
     screens: Lease,
     /// 防窥模式的状态变了、改过显示设置
@@ -315,10 +341,12 @@ enum Tick {
     Clipboard,
     /// 声音采集打不开（`Some`）/ 恢复了
     Audio(Option<String>),
+    HostMute(bool),
     Permissions,
     Displays,
     /// 麦克风的播放线程的状态变了（打开了设备、打不开、设备没了……）
     Mic(mic::Status),
+    Camera(CameraState),
     /// 别的会话放开了麦克风，或者该再找一次设备了
     MicCheck,
     /// 防窥模式的状态变了
@@ -337,10 +365,14 @@ impl Desktop {
         senders: Senders,
         presence: ending::Slot,
         controller: gamepad::Controller,
+        view_only: bool,
     ) -> Self {
         let screens = virtual_display::join(session_id);
         Self {
             session_id,
+            view_only,
+            controller,
+            gate: None,
             identity: None,
             gamepads: Gamepads::new(controller, session_id, senders.out.clone()),
             gamepad_changes: gamepad::status_changes(),
@@ -355,14 +387,16 @@ impl Desktop {
             flows: Arc::default(),
             cursor: Arc::default(),
             pipelines: (0..MAX_STREAMS).map(|_| None).collect(),
-            injector: InjectorThread::new(),
+            injector: (!view_only).then(InjectorThread::new),
             sound: None,
-            clip: ClipSync::new(),
+            host_mute: None,
+            clip: (!view_only).then(ClipSync::new),
             clip_tick: ticker(clipboard::POLL),
             files: senders.files,
             permission_tick: ticker(PERMISSION_CHECK),
             display_tick: ticker(DISPLAY_CHECK),
             missing: (false, false),
+            camera: None,
             mic: Mic {
                 input: Arc::default(),
                 wanted: false,
@@ -396,13 +430,19 @@ impl Desktop {
         let Some(p) = self.screens.privacy() else {
             return Ok(());
         };
-        if self.privacy_sent.as_ref() == Some(&p) {
+        let sent = self.privacy_sent.as_ref();
+        if sent == Some(&p) {
             return Ok(());
         }
-        self.out.send(&HostMsg::Privacy {
-            state: p.state,
-            detail: p.detail.clone(),
-        })?;
+        if sent.map(|s| (&s.state, &s.detail)) != Some((&p.state, &p.detail)) {
+            self.out.send(&HostMsg::Privacy {
+                state: p.state,
+                detail: p.detail.clone(),
+            })?;
+        }
+        if sent.map(|s| s.hold) != Some(p.hold) {
+            self.out.send(&HostMsg::PrivacyHold { on: p.hold })?;
+        }
         self.privacy_sent = Some(p);
         Ok(())
     }
@@ -446,6 +486,8 @@ impl Desktop {
     /// 第 `stream` 路画面的画质：画质设置，短边上限和这一路按显示的大小要的取较严的
     fn stream_settings(&self, stream: usize) -> QualitySettings {
         let mut s = self.settings;
+        // 仅观看时操作者在电脑前，要看到电脑上真实的鼠标位置。
+        s.draw_cursor |= self.view_only;
         if let Some(v) = self.view.get(stream) {
             s.max_short = stricter_short(s.max_short, v.max_short);
         }
@@ -481,53 +523,59 @@ impl Desktop {
                 .any(|(a, b)| a.display != b.display);
         if moved {
             // 按着的鼠标键、按键不要带到另一个显示器上
-            self.injector.release_all();
-        }
-        self.cursor.lock().unwrap().set_streams(self.view.len());
-        for stream in 0..self.pipelines.len() {
-            let (was, now) = (old.get(stream).copied(), self.view.get(stream).copied());
-            let running = self.pipelines[stream].is_some();
-            match (was, now) {
-                (_, None) => {
-                    if let Some(p) = self.pipelines[stream].take() {
-                        p.stop().await;
-                        // 不再看的一路：在途的帧不用等了（不然再看它时，很久以前没确认的帧会被当成画面停住了）
-                        if let Some(f) = self.flows.get(stream as u8) {
-                            f.stopped();
-                        }
-                    }
-                }
-                (Some(w), Some(n)) if running && w.display == n.display => {
-                    if w.max_short != n.max_short
-                        && let Some(p) = &self.pipelines[stream]
-                    {
-                        p.update_settings(self.stream_settings(stream));
-                    }
-                }
-                (_, Some(n)) => {
-                    if let Some(p) = self.pipelines[stream].take() {
-                        p.stop().await;
-                    }
-                    self.pipelines[stream] = Some(Pipeline::start(pipeline::Config {
-                        stream: stream as u8,
-                        display: n.display,
-                        settings: self.stream_settings(stream),
-                        video: self.video[stream].clone(),
-                        out: self.out.clone(),
-                        flow: self
-                            .flows
-                            .get(stream as u8)
-                            .expect("one per stream")
-                            .clone(),
-                        cursor: self.cursor.clone(),
-                    }));
+            if let Some(injector) = &mut self.injector {
+                injector.release_all();
+            }
+            for (stream, (was, now)) in old.iter().zip(&self.view).enumerate() {
+                if was.display != now.display
+                    && let Some(p) = self.pipelines[stream].take()
+                {
+                    p.stop().await;
                 }
             }
-        }
-        if moved {
             info!(session_id = self.session_id, view = ?self.view, "showing displays");
         }
+        self.sync_video().await;
         moved
+    }
+
+    /// 选屏和视频订阅分开：暂停期间仍跟踪显示器和尺寸变化，但不启动采集。
+    /// 握手、更新画质、切屏和恢复共用这里，恢复时每一路都按最新设置从关键帧开始。
+    async fn sync_video(&mut self) {
+        let active = if self.settings.video_paused {
+            0
+        } else {
+            self.view.len()
+        };
+        self.cursor.lock().unwrap().set_streams(active);
+        for slot in &mut self.pipelines[active..] {
+            Pipeline::suspend(slot).await;
+        }
+        for stream in 0..active {
+            let settings = self.stream_settings(stream);
+            if let Some(p) = &self.pipelines[stream] {
+                p.update_settings(settings);
+            } else {
+                self.pipelines[stream] = Some(Pipeline::start(pipeline::Config {
+                    stream: stream as u8,
+                    display: capture::Source::Display(self.view[stream].display),
+                    settings,
+                    video: self.video[stream].clone(),
+                    out: self.out.clone(),
+                    flow: self
+                        .flows
+                        .get(stream as u8)
+                        .expect("one per stream")
+                        .clone(),
+                    cursor: self.cursor.clone(),
+                }));
+            }
+        }
+    }
+
+    fn missing_permissions(&self) -> (bool, bool) {
+        let (screen, input) = super::missing_permissions();
+        (screen, input && !self.view_only)
     }
 
     /// 每一路画面对应的显示器（鼠标坐标按它换算）；列不出显示器时是一个占位的
@@ -551,6 +599,87 @@ impl Desktop {
             self.out.send(&notice(Notice::AudioFailed { detail }))?;
         }
         self.sound = Some(s);
+        Ok(())
+    }
+
+    fn offer_host_mute(&self) -> Result<()> {
+        if audio::mute::supported() {
+            self.out.send(&HostMsg::HostMute {
+                on: false,
+                failed: false,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn offer_camera(&self) -> Result<()> {
+        if camera::SUPPORTED && self.injector.is_some() {
+            self.out.send(&HostMsg::Camera {
+                generation: 0,
+                state: CameraState::Available,
+            })?;
+        }
+        Ok(())
+    }
+
+    async fn offer_control(&mut self) -> Result<()> {
+        self.offer_host_mute()?;
+        self.offer_camera()?;
+        let status = mic::probe(self.session_id).await;
+        self.send_mic(status)?;
+        self.send_privacy()?;
+        let status = tokio::task::spawn_blocking(gamepad::probe)
+            .await
+            .unwrap_or_else(|_| gamepad::status());
+        self.send_gamepad(status)
+    }
+
+    async fn change_mode(&mut self, on: bool) -> Result<()> {
+        self.view_only = on;
+        if let Some((_, _, a)) = &mut self.identity {
+            // 本机可能在握手确认前收回权限。
+            a.mode = if on {
+                airhand_proto::handshake::SessionMode::ViewOnly
+            } else {
+                airhand_proto::handshake::SessionMode::Desktop
+            };
+        }
+        if let Some(gate) = &self.gate {
+            gate.mode_changed(self.session_id, on);
+        }
+        if on {
+            // 丢掉注入线程会取消未执行的操作，松开已按下的键；剪贴板也随之停用。
+            self.injector = None;
+            self.clip = None;
+            self.host_mute = None;
+            self.mic.wanted = false;
+            self.camera = None;
+            self.mic.lease = None;
+            self.mic.sent = None;
+            self.gamepads = Gamepads::new(self.controller, self.session_id, self.out.clone());
+            gamepad::ended(self.session_id, true);
+            self.gamepad_sent = None;
+            self.privacy_at_start = false;
+            self.privacy_sent = None;
+            self.screens.release_control();
+        }
+        if self.identity.is_none() {
+            self.presence.confirmed(self.session_id, !on);
+            if !on {
+                if self.injector.is_none() {
+                    self.injector = Some(InjectorThread::new());
+                }
+                if self.clip.is_none() {
+                    self.clip = Some(ClipSync::new());
+                }
+                self.privacy_changes.mark_changed();
+                self.gamepads.confirmed();
+            }
+        }
+        self.sync_video().await;
+        if !on {
+            self.offer_control().await?;
+        }
         Ok(())
     }
 }
@@ -581,16 +710,17 @@ impl Platform for Desktop {
         if !dark {
             power::wake_display();
         }
-        let (mut displays, codecs, env_notice, encoder_notice) = tokio::task::spawn_blocking(|| {
-            (
-                capture::displays(),
-                super::encoder::available_codecs(),
-                capture::environment_notice(),
-                super::encoder::environment_notice(),
-            )
-        })
-        .await
-        .unwrap_or_default();
+        let (mut displays, codecs, env_notice, encoder_notice) =
+            tokio::task::spawn_blocking(|| {
+                (
+                    capture::displays(),
+                    super::encoder::available_codecs(),
+                    capture::environment_notice(),
+                    super::encoder::environment_notice(),
+                )
+            })
+            .await
+            .unwrap_or_default();
         if displays.is_empty() && self.screens.can_fill_in() {
             // 本机的显示器关了电源（或者没接）：虚拟显示器马上补上，等它出来再开始，不先告诉控制端"没有显示器"
             info!(
@@ -641,7 +771,7 @@ impl Platform for Desktop {
             self.out.send(&notice(n))?;
         }
         // 缺少系统权限（macOS）：告诉控制端为什么没有画面 / 不能操作；之后权限有变化时再发
-        self.missing = super::missing_permissions();
+        self.missing = self.missing_permissions();
         if self.missing != (false, false) {
             self.out.send(&notice(permission_notice(self.missing)))?;
         }
@@ -651,14 +781,10 @@ impl Platform for Desktop {
         if start.audio {
             self.subscribe_audio()?;
         }
-        let status = mic::probe(self.session_id).await;
-        self.send_mic(status)?;
-        self.send_privacy()?;
-        let status = tokio::task::spawn_blocking(gamepad::probe)
-            .await
-            .unwrap_or_else(|_| gamepad::status());
-        self.send_gamepad(status)?;
-        Ok(())
+        if self.view_only {
+            return Ok(());
+        }
+        self.offer_control().await
     }
 
     /// 控制端确认了握手：是真的在连（重放的握手消息走不到这里），这时才在托盘里显示它、
@@ -666,12 +792,15 @@ impl Platform for Desktop {
     fn confirmed(&mut self) {
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
+            self.gate = Some(gate);
         }
-        self.presence.confirmed(self.session_id);
+        self.presence.confirmed(self.session_id, !self.view_only);
         // 这个控制端的手柄（断线重连的：还插着的那几个）从现在起归这个会话
-        self.gamepads.confirmed();
-        if self.privacy_at_start {
-            self.screens.set_privacy(true);
+        if !self.view_only {
+            self.gamepads.confirmed();
+            if self.privacy_at_start {
+                self.screens.set_privacy(true);
+            }
         }
         #[cfg(target_os = "macos")]
         {
@@ -681,6 +810,25 @@ impl Platform for Desktop {
 
     async fn request(&mut self, req: Request) -> Result<()> {
         match req {
+            Request::ViewOnly(on) => self.change_mode(on).await?,
+            Request::Camera(_) | Request::CameraFrame { .. }
+                if self.injector.is_none() || self.view_only => {}
+            Request::Camera(0) => self.camera = None,
+            Request::Camera(generation) => {
+                if self.camera.is_none() {
+                    match camera::Camera::webcam(generation) {
+                        Ok(device) => self.camera = Some(device),
+                        Err(state) => self.out.send(&HostMsg::Camera { generation, state })?,
+                    }
+                }
+            }
+            Request::CameraFrame { generation, jpeg } => {
+                if let Some(device) = &self.camera
+                    && generation == device.generation
+                {
+                    device.push(jpeg);
+                }
+            }
             // 晚到太久的输入已经换成了"释放所有按键"。交给注入线程就返回：在这里等它注入完的话，
             // 这期间 Pong、画面的确认、本机用户的断开都处理不了（见 input::thread）
             Request::Input(mut events) => {
@@ -696,16 +844,14 @@ impl Platform for Desktop {
                 }
                 if !events.is_empty() {
                     let displays = self.stream_displays();
-                    self.injector.handle(events, &displays);
+                    if let Some(injector) = &mut self.injector {
+                        injector.handle(events, &displays);
+                    }
                 }
             }
             Request::Settings(s) => {
                 self.settings = s;
-                for (stream, p) in self.pipelines.iter().enumerate() {
-                    if let Some(p) = p {
-                        p.update_settings(self.stream_settings(stream));
-                    }
-                }
+                self.sync_video().await;
             }
             // 控制端要的：那一路；被控端自己要的（直连断了）：每一路
             Request::Keyframe(Some((stream, after))) => {
@@ -724,9 +870,17 @@ impl Platform for Desktop {
                     self.out.send(&self.displays_msg())?;
                 }
             }
-            Request::Clipboard(text) => self.clip.apply(text),
+            Request::Clipboard(text) => {
+                if let Some(clip) = &self.clip {
+                    clip.apply(text);
+                }
+            }
             // 控制端复制了文件：放进本机剪贴板，粘贴时才取（见 crate::clipfiles）
-            Request::ClipboardFiles(offer) => self.clip.apply_files(offer),
+            Request::ClipboardFiles(offer) => {
+                if let Some(clip) = &self.clip {
+                    clip.apply_files(offer);
+                }
+            }
             Request::Audio(enabled) => {
                 if !enabled {
                     self.sound = None;
@@ -734,14 +888,38 @@ impl Platform for Desktop {
                     self.subscribe_audio()?;
                 }
             }
+            Request::HostMute(on) => {
+                if !audio::mute::supported() {
+                    return Ok(());
+                }
+                if !on {
+                    self.host_mute = None;
+                    self.offer_host_mute()?;
+                } else if self.host_mute.is_none() {
+                    match audio::mute::Lease::acquire() {
+                        Ok(lease) => self.host_mute = Some(lease),
+                        Err(e) => {
+                            warn!("can't start muting the audio output: {e:#}");
+                            self.out.send(&HostMsg::HostMute {
+                                on: false,
+                                failed: true,
+                            })?;
+                        }
+                    }
+                }
+            }
             Request::Privacy(on) => {
                 // 请求都在控制端的确认之后，只是可能比 `confirmed` 先处理：打开防窥的会话一定要算数，
                 // 它结束了才会退出防窥（见 ending）
-                self.presence.confirmed(self.session_id);
+                self.presence.confirmed(self.session_id, true);
                 self.screens.set_privacy(on);
             }
+            Request::PrivacyHold(on) => {
+                self.presence.confirmed(self.session_id, true);
+                self.screens.set_hold(on);
+            }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
-            Request::Terminal(_) => {}
+            Request::Terminal(_) | Request::Application(_) | Request::ResizeApplication { .. } => {}
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
                 if enabled && self.mic.lease.is_none() {
@@ -762,17 +940,19 @@ impl Platform for Desktop {
             _ = self.clip_tick.tick() => Tick::Clipboard,
             // 声音采集打不开 / 恢复了（只在控制端开着声音时）
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
+            muted = audio::mute::Lease::changed(&mut self.host_mute) => Tick::HostMute(muted),
             _ = self.permission_tick.tick() => Tick::Permissions,
             _ = self.display_tick.tick() => Tick::Displays,
             status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
+            state = camera::changed(&mut self.camera) => Tick::Camera(state),
             // 只关心别的会话放开了麦克风：自己打开、放开的时候不在等
-            _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
+            _ = self.mic.owner.changed(), if !self.view_only && self.mic.waiting() => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
-            _ = self.privacy_changes.changed() => Tick::Privacy,
+            _ = self.privacy_changes.changed(), if !self.view_only => Tick::Privacy,
             // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
-            Ok(()) = self.gamepad_changes.changed() => Tick::Gamepad,
+            Ok(()) = self.gamepad_changes.changed(), if !self.view_only => Tick::Gamepad,
             _ = self.gamepad_tick.tick(), if self.gamepad_sent.as_ref().is_some_and(gamepad::missing) => {
                 Tick::GamepadCheck
             }
@@ -782,7 +962,7 @@ impl Platform for Desktop {
     async fn event(&mut self, tick: Tick) -> Result<()> {
         let session_id = self.session_id;
         match tick {
-            Tick::Clipboard => match self.clip.poll() {
+            Tick::Clipboard => match self.clip.as_mut().and_then(|clip| clip.poll()) {
                 // 走大块通道：1 MiB 的剪贴板不挡控制消息。网络慢、前面排满了就丢掉这一次
                 Some(Clip::Text(text)) => {
                     if let Some(f) = &self.files {
@@ -813,9 +993,15 @@ impl Platform for Desktop {
                     None => Notice::AudioRecovered,
                 }))?;
             }
+            Tick::HostMute(muted) => {
+                self.out.send(&HostMsg::HostMute {
+                    on: true,
+                    failed: !muted,
+                })?;
+            }
             // 例如本机用户在会话中途打开了"辅助功能"：更新（两项都授予时撤下）控制端的提示
             Tick::Permissions => {
-                let now = super::missing_permissions();
+                let now = self.missing_permissions();
                 if now != self.missing {
                     info!(
                         session_id,
@@ -848,6 +1034,17 @@ impl Platform for Desktop {
                 }
             }
             Tick::Mic(status) => self.send_mic(status)?,
+            Tick::Camera(state) => {
+                if let Some(camera) = &self.camera {
+                    self.out.send(&HostMsg::Camera {
+                        generation: camera.generation,
+                        state,
+                    })?;
+                }
+                if !matches!(state, CameraState::Ready | CameraState::Streaming) {
+                    self.camera = None;
+                }
+            }
             Tick::Privacy => self.send_privacy()?,
             Tick::Gamepad => {
                 let status = self.gamepad_changes.borrow_and_update().clone();
@@ -895,7 +1092,10 @@ impl Platform for Desktop {
     }
 
     async fn stop(mut self) {
-        self.injector.cancel();
+        self.camera = None;
+        if let Some(injector) = &mut self.injector {
+            injector.cancel();
+        }
         // 先停掉还拿着画面 / 声音发送端的东西，写任务才能把排着队的（例如 Bye）发完
         for p in self.pipelines.iter_mut().filter_map(Option::take) {
             p.stop().await;
