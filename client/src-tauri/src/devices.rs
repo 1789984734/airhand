@@ -9,6 +9,7 @@
 //! last_used = 2026-11-08T10:20:30Z
 //! quality = { fps = 30, bitrate_kbps = 4000, max_short = 1080, adaptive = true, codec = "h264" }
 //! mouse = "game"
+//! auto_privacy = true
 //! resume = "q83vEjRWeJCrze8SNFZ4kA=="
 //! host_key = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 //! ```
@@ -77,6 +78,9 @@ pub struct Device {
     pub mouse: Option<String>,
     #[serde(default)]
     pub swap_ctrl_command: bool,
+    /// 新建普通控制会话时请求防窥；`None` 继承控制端的全局默认值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_privacy: Option<bool>,
 }
 
 /// 认识的鼠标模式（自动是默认，不记）
@@ -190,6 +194,7 @@ fn from_table(t: &Table) -> Option<Device> {
             .and_then(mouse_mode)
             .map(Into::into),
         swap_ctrl_command: t.get("swap_ctrl_command").and_then(Item::as_bool) == Some(true),
+        auto_privacy: t.get("auto_privacy").and_then(Item::as_bool),
         host_key: t.get("host_key").and_then(Item::as_str).and_then(host_key),
     })
 }
@@ -293,6 +298,9 @@ pub fn to_table(d: &Device) -> Option<Table> {
     if d.swap_ctrl_command {
         t["swap_ctrl_command"] = toml_edit::value(true);
     }
+    if let Some(on) = d.auto_privacy {
+        t["auto_privacy"] = toml_edit::value(on);
+    }
     if let Some(r) = &d.resume {
         t["resume"] = toml_edit::value(STANDARD.encode(r));
     }
@@ -390,6 +398,7 @@ mod tests {
             }),
             mouse: Some("game".into()),
             swap_ctrl_command: true,
+            auto_privacy: Some(true),
             host_key: Some("ab".repeat(32)),
         }
     }
@@ -435,13 +444,26 @@ mod tests {
             quality: None,
             mouse: None,
             swap_ctrl_command: false,
+            auto_privacy: None,
             last_used: 0,
             host_key: None,
             ..d.clone()
         };
         let bare_table = to_table(&bare).unwrap();
         assert!(!bare_table.contains_key("swap_ctrl_command"));
+        assert!(!bare_table.contains_key("auto_privacy"));
         assert_eq!(from_table(&bare_table), Some(bare));
+        assert_eq!(serde_json::to_value(&d).unwrap()["autoPrivacy"], true);
+        for on in [true, false] {
+            let other = Device {
+                auto_privacy: Some(on),
+                ..d.clone()
+            };
+            assert_eq!(
+                from_table(&to_table(&other).unwrap()).unwrap().auto_privacy,
+                Some(on)
+            );
+        }
         assert!(t.to_string().contains("mouse = \"game\""));
         // 自动（默认）和不认识的鼠标模式不写进文件，读回来是自动
         for m in ["auto", "warp"] {

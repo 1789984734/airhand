@@ -105,6 +105,10 @@ flowchart LR
 
 Windows Graphics Capture 按窗口采集，纹理交给原有 D3D11 编码管线。每次选择使用一个新的采集源；切换时先停旧管线，再用 `Flow::next_seq` 划出新画面的起点，控制台换画布时丢弃旧窗口在途的帧。输入在注入时按 DWM 的可见边界换算物理像素，并检查输入桌面、窗口身份、前台焦点和鼠标命中。它不是独立用户会话，见[使用指南](usage.zh-CN.md#远程应用)。
 
+桌面版用无边框顶层窗口直接显示应用，不以编码分辨率决定本机窗口大小。选中后才有可选的 `AppWindow.frame`，包含最大化状态、是否可调整大小以及用 `WM_NCHITTEST` 采样的标题栏拖动区。拖动只移动本机窗口；只有收到该能力后才通过 `ControllerMsg::Application.size` 请求远端按新的可见尺寸重排。被控端只处理当前已选且已采集到首帧的窗口，重新检查身份、桌面和工作区。旧版不带新字段，仍可等比缩放。
+
+为所有用户安装时，SYSTEM 即使在控制台会话里也可能无法激活 Windows Graphics Capture。被控端和远程终端共用 `host/user_process.rs`，以该会话登录用户的身份运行 `airhand.exe --capture-window`。握手时助手只检测支持情况并退出；选择窗口后，新助手只接收这一个窗口的身份（HWND、进程和线程 ID），再次核对后采集。管道只传控制消息。被控端和助手按显卡 LUID 使用同一块显卡；被控端创建无名 D3D11 共享纹理，把 NT 句柄复制到助手进程，双方用 keyed mutex 交替读写。被控端复制到自己的帧池后再编码。助手退出或失败不会改为采集整个桌面。仅为当前用户安装时直接在本进程里检测和采集。
+
 ### 远程终端
 
 只想跑命令行程序时不传画面（协议见 `crates/airhand-proto/src/terminal.rs`）：
@@ -279,6 +283,12 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 
 `e2e_mic` 让协议级控制端通过真实中转发送 1 kHz 测试音，并故意丢弃一些数据报。测试从各平台的系统录音设备录回声音，检查频率和连续性。`native_mic_cleanup` 检查 Mac 和 Linux 的强退恢复、断开和卸载。
 
+## USB 视频
+
+- **Airhand Camera（控制端 → 被控端）**：普通桌面会话里 `HostMsg::Camera(0, available)` 公布能力，`ControllerMsg::Camera` 用新的非零代号打开、0 关闭。必须已确认握手、允许控制并且有输入权限。被控端在工作线程插入 720p30 MJPEG 摄像头；没有读者时报告 `ready`，有读者时报告 `streaming`。只有本机开关打开、代号匹配且当前会话在前台时才允许采集。收回控制权或结束连接即拔出。
+- 控制台将 `VideoFrame` 移交给 Worker，每次只编码一张 JPEG。控制台 WebSocket 的二进制消息 `4 | sid u32 LE | generation u32 LE | JPEG` 进入 `crates/airhand-link/src/camera.rs`。反向 `Video(0)` 有独立的密钥和计数，按媒体选路发一帧一条 QUIC 流，密封单元中是代号和 JPEG。每张不超过 512 KiB；最多 4 条发送流和 8 条接收流，超时丢弃，不重放旧帧。不和输入或剪贴板共用有序队列。
+- **Airhand Screen（控制端本地）**：只抽取第 0 路已经解码的画面，不二次解码。Worker 用同一回环地址、令牌和 Origin，另连 `?screen=宽x高`，绝不把原始像素发到中转或网页控制台。摄像头被读取时才回读 NV12 或 I420；源尺寸变化时等比缩放后交给本机工作线程转成 NV12。关闭连接即拔出。两个方向共用 `host/dock.rs`，设备和开关独立。
+
 ## 手柄
 
 控制端的手柄作为有线 Xbox 360 手柄插到被控端上（见 `airhand_proto::session` 的“手柄”）：
@@ -352,7 +362,7 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 
 ## 磁盘上的文件
 
-- Airhand 要保存的东西（设置、本机的控制码、我的设备）都在一个 `config.toml` 里（见[配置文件](usage.zh-CN.md#配置文件)）。日志从不写文件：写到 stderr，Windows 服务写到 `OutputDebugString`
+- 设置、本机的控制码、我的设备保存在 `config.toml` 里（见[配置文件](usage.zh-CN.md#配置文件)）。主页背景由托盘进程单独按用户保存，不经过被控端服务，也不与防窥图片共用。日志从不写文件：写到 stderr，Windows 服务写到 `OutputDebugString`
 - 控制台没打开时**不创建 WebView**（被控端用不到它）。在 Mac 上主动接收文件时，临时目录和恢复记录只用于未完成的传输
 - 单实例锁用的是内核对象而不是锁文件：Windows 是命名互斥量，Linux 是抽象命名空间的 Unix 套接字，macOS 是登记在 bootstrap 服务里的 Mach 端口名
 - 控制台的 WebView 需要数据目录：放在临时目录下的随机子目录，开启隐私模式（不保存 Cookie 和缓存），关闭窗口或退出程序时删除；进程被强制结束时，下次启动会清理残留。macOS 的 WKWebView 不需要数据目录，隐私模式下不保存网页数据

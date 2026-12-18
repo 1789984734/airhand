@@ -8,18 +8,25 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -37,6 +44,7 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -65,12 +73,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -118,6 +130,7 @@ private val DeviceAction.destructive get() = this == DeviceAction.RESTART || thi
  * "终端"（连接方式、设备旁边的终端图标）：不传画面，只在对方电脑上开一个终端（[TerminalActivity]），
  * 连接的过程和远程画面一样留在这一页。每台电脑的终端互不影响。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: () -> Unit) {
     val app = AirhandApp.instance
@@ -238,21 +251,27 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             app.updateSettings {
                 it.copy(preferTerminal = mode == null, preferViewOnly = if (mode == null) it.preferViewOnly else mode == Mode.VIEW_ONLY)
             }
+            if (code.length == 6) go(code, mode)
         }
     }
 
     LazyColumn(modifier, contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
-            Row(
+            FlowRow(
                 Modifier
                     .fillMaxWidth()
                     .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Logo(32.dp)
-                Spacer(Modifier.width(12.dp))
-                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                ServerPill(server) { serverDetails = true }
+                Row(Modifier.padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Logo(32.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
+                }
+                Box(Modifier.align(Alignment.CenterVertically)) {
+                    ServerPill(server) { serverDetails = true }
+                }
             }
         }
 
@@ -262,7 +281,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 ActiveSessionCard(
                     name = s.hostName.collectAsState().value.ifBlank { Code.format(s.code) },
                     os = s.hostOs.collectAsState().value,
-                    status = stringResource(if (s.viewOnly) R.string.view_only else R.string.session_active),
+                    status = stringResource(if (s.access.collectAsState().value.viewOnly) R.string.view_only else R.string.session_active),
                     onOpen = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
                     onDisconnect = { app.endSession(s) },
                 )
@@ -297,23 +316,15 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             ) {
                 Column(Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for ((mode, label) in listOf(Mode.CONTROL to R.string.control, Mode.VIEW_ONLY to R.string.view_only, null to R.string.terminal)) {
+                    ConnectionModes(
+                        selected = selected,
+                        enabled = busyCode == null && termBusyCode == null,
+                        connecting = { mode ->
                             val busy = if (mode == null) termBusyCode else busyCode?.takeIf { session?.mode == mode }
-                            ModeButton(
-                                primary = selected == mode,
-                                enabled = busyCode == null && termBusyCode == null,
-                                onClick = { choose(mode) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                if (busy != null && busy == Code.parse(code)) {
-                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                                } else {
-                                    Text(stringResource(label))
-                                }
-                            }
-                        }
-                    }
+                            busy != null && busy == Code.parse(code)
+                        },
+                        onSelect = ::choose,
+                    )
                     Text(
                         stringResource(when (selected) {
                             Mode.VIEW_ONLY -> R.string.view_only_hint
@@ -322,7 +333,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                         }),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp, bottom = 10.dp),
+                        modifier = Modifier.padding(vertical = 10.dp),
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(stringResource(R.string.connect_hint), Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.labelLarge)
@@ -392,6 +403,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 connecting = busyCode == d.code || termBusyCode == d.code || d.code in pendingActions,
                 waiting = waitingCode == d.code || d.code in waitingTerminals,
                 error = if (errorCode == d.code && code != d.code) error else null,
+                autoPrivacy = d.autoPrivacy ?: settings.privacy,
                 onClick = {
                     if (d.code in listOf(waitingCode, busyCode, termBusyCode) || d.code in waitingTerminals || d.code in pendingActions) return@DeviceRow
                     if (selected == null && !canOpenTerminal) {
@@ -401,6 +413,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 onDesktop = { connect(d.code, it) },
                 onTerminal = { openTerminal(d.code) },
                 onAction = { confirming = d to it },
+                onAutoPrivacy = { app.devices.setAutoPrivacy(d.code, it) },
                 onCancel = { waitingTerminals[d.code]?.let { app.endTerminal(it) } ?: app.endSession() },
                 onRename = { renaming = d },
                 onCopy = {
@@ -536,6 +549,35 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     }
 }
 
+/** 按卡片内可用宽度排成一行或两行。显式留出行距，大字体下不依赖按钮的默认触控留白。 */
+@Composable
+private fun ConnectionModes(selected: Mode?, enabled: Boolean, connecting: (Mode?) -> Boolean, onSelect: (Mode?) -> Unit) {
+    val modes = listOf(Mode.CONTROL to R.string.control, Mode.VIEW_ONLY to R.string.view_only, null to R.string.terminal)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = if (maxWidth >= 330.dp * LocalDensity.current.fontScale) 3 else 2
+        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (row in modes.chunked(columns)) {
+                Row(Modifier.heightIn(min = 48.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((mode, label) in row) {
+                        ModeButton(
+                            primary = selected == mode,
+                            enabled = enabled,
+                            onClick = { onSelect(mode) },
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        ) {
+                            if (connecting(mode)) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                            } else {
+                                Text(stringResource(label), textAlign = TextAlign.Center)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** 首页的连接方式：输满控制码时用的那种是实心的 */
 @Composable
 private fun ModeButton(
@@ -635,10 +677,12 @@ private fun DeviceRow(
     connecting: Boolean,
     waiting: Boolean,
     error: String?,
+    autoPrivacy: Boolean,
     onClick: () -> Unit,
     onDesktop: (Mode) -> Unit,
     onTerminal: () -> Unit,
     onAction: (DeviceAction) -> Unit,
+    onAutoPrivacy: (Boolean) -> Unit,
     onCancel: () -> Unit,
     onRename: () -> Unit,
     onCopy: () -> Unit,
@@ -702,7 +746,16 @@ private fun DeviceRow(
                         leadingIcon = { Icon(if (other == Mode.CONTROL) Icons.Outlined.Computer else Icons.Outlined.Visibility, null) },
                         onClick = { menu = false; onDesktop(other) },
                     )
-                    val actions = DeviceAction.forHost(OsKind.of(d.hostOs))
+                    val os = OsKind.of(d.hostOs)
+                    if (os == OsKind.WINDOWS || os == OsKind.MAC) {
+                        DropdownMenuItem(
+                            modifier = Modifier.semantics { toggleableState = ToggleableState(autoPrivacy) },
+                            text = { Text(stringResource(R.string.device_auto_privacy)) },
+                            leadingIcon = { Checkbox(checked = autoPrivacy, onCheckedChange = null) },
+                            onClick = { onAutoPrivacy(!autoPrivacy) },
+                        )
+                    }
+                    val actions = DeviceAction.forHost(os)
                     if (actions.isNotEmpty()) HorizontalDivider()
                     for (action in actions) {
                         val color = if (action.destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface

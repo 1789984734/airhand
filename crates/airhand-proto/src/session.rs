@@ -323,7 +323,41 @@ pub enum HostMsg {
     /// 编号 23 是上游的虚拟显示器报告（#255，本 fork 没有合入），留着空号以保持线上兼容。
     #[n(24)]
     PathReport(#[n(0)] PathReport),
+    /// 普通桌面的实际权限。首次发送也表示支持会话内切换；本机限制解除后仍等对方主动恢复控制。
+    #[n(25)]
+    ViewOnly {
+        #[n(0)]
+        on: bool,
+        #[n(1)]
+        locked: bool,
+    },
+    /// 0 代的 Available 公布能力。只有收到本端请求那一代的 Streaming，控制端才送图。
+    #[n(26)]
+    Camera {
+        #[n(0)]
+        generation: u32,
+        #[n(1)]
+        state: CameraState,
+    },
 }
+
+open_enum! {
+    /// 反向摄像头。Ready 已插上但没有读者，Streaming 才有程序在读。
+    pub enum CameraState {
+        Unsupported = 0 => "unsupported",
+        Available = 1 => "available",
+        Ready = 2 => "ready",
+        Streaming = 3 => "streaming",
+        Busy = 4 => "busy",
+        NoDriver = 5 => "noDriver",
+        NoPermission = 6 => "noPermission",
+        Failed = 7 => "failed",
+    }
+}
+
+/// 反向 Video(0)：每条帧流的密文里是 `generation u32 LE | 一张 1280×720 的基线 JPEG`。
+/// 和正向屏幕不同方向的密钥、独立计数；只保留最新的完整帧。最大 512 KiB，不含代号。
+pub const MAX_CAMERA_JPEG: usize = 512 * 1024;
 
 open_enum! {
     pub enum DeviceActionStatus {
@@ -345,6 +379,25 @@ pub struct AppWindow {
     pub width: u32,
     #[n(3)]
     pub height: u32,
+    /// 只在选中后提供。旧被控端没有此项，控制端只能在本地等比缩放。
+    #[n(4)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<AppFrame>,
+}
+
+/// 窗口自身的标题栏命中区域（相对于采集画面，物理像素），不暴露桌面位置或 HWND。
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppFrame {
+    #[n(0)]
+    pub resizable: bool,
+    #[n(1)]
+    pub maximized: bool,
+    #[n(2)]
+    pub caption_height: u32,
+    /// 可拖动的水平区间 [left, right)，不包括标签页和窗口按钮。
+    #[n(3)]
+    pub drag: Vec<[u32; 2]>,
 }
 
 open_enum! {
@@ -517,9 +570,11 @@ impl HostMsg {
             | HostMsg::MediaPath { .. }
             | HostMsg::PathReport(_)
             | HostMsg::Mic { .. }
+            | HostMsg::Camera { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::PrivacyHold { .. }
             | HostMsg::HostMute { .. }
+            | HostMsg::ViewOnly { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
             | HostMsg::Terminal(_) => SessionLane::Control,
@@ -911,12 +966,27 @@ pub enum ControllerMsg {
     Application {
         #[n(0)]
         id: Option<u32>,
+        /// 仅在收到 AppWindow.frame 后发送。只改当前已选窗口的可见尺寸，不选择或激活窗口。
+        #[n(1)]
+        size: Option<[u32; 2]>,
     },
     /// 仅静音被控端的默认输出，不改变声音传输。只在收到 [`HostMsg::HostMute`] 后发送，断开时自动释放。
     #[n(17)]
     HostMute {
         #[n(0)]
         on: bool,
+    },
+    /// 仅在收到 HostMsg::ViewOnly 后请求切换。以被控端回报的实际权限为准。
+    #[n(20)]
+    ViewOnly {
+        #[n(0)]
+        on: bool,
+    },
+    /// 仅收到 Camera 能力后才能开启。每次开启用新的非零代号，0 表示关闭，旧帧不能跨代。
+    #[n(21)]
+    Camera {
+        #[n(0)]
+        generation: u32,
     },
 }
 
@@ -934,8 +1004,10 @@ impl ControllerMsg {
             | Self::Application { .. }
             | Self::Audio { .. }
             | Self::HostMute { .. }
+            | Self::ViewOnly { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
+            | Self::Camera { .. }
             | Self::Privacy { .. }
             | Self::PrivacyHold { .. }
             | Self::Terminal(_) => SessionLane::Control,

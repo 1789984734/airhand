@@ -4,6 +4,7 @@ import { test } from "node:test";
 import type { SavedDevice } from "../src/lib/api.ts";
 import {
   MAX_DEVICES,
+  devicePlatform,
   deviceTitle,
   forgetDevice,
   matchDevice,
@@ -16,6 +17,21 @@ import {
 
 const q = { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "h264" as const };
 const seen = (code: string, name = `PC-${code}`) => ({ server: "a:4433", code, name, os: "Windows 11", resume: [1, 2, 3], quality: q });
+
+test("按设备上报的系统名称识别平台，兼容版本号、发行版名和空记录", () => {
+  assert.equal(devicePlatform("macOS 15.3.1"), "mac");
+  assert.equal(devicePlatform("Darwin 24.3"), "mac");
+  assert.equal(devicePlatform("iOS 18"), "ios");
+  assert.equal(devicePlatform("iPadOS 18.1"), "ios");
+  assert.equal(devicePlatform("Microsoft Windows 11 Pro 24H2"), "windows");
+  assert.equal(devicePlatform("Win32"), "windows");
+  assert.equal(devicePlatform("Linux; Android 15"), "android");
+  for (const os of ["linux", "Ubuntu 24.04.1 LTS", "Debian GNU/Linux 12", "Fedora 42", "统信 UOS"]) {
+    assert.equal(devicePlatform(os), "linux");
+  }
+  assert.equal(devicePlatform(""), "unknown");
+  assert.equal(devicePlatform("FreeBSD"), "unknown");
+});
 
 test("连上就记下，最近的在前面，再连一次只是更新", () => {
   let list: SavedDevice[] = [];
@@ -55,6 +71,18 @@ test("Ctrl / Command 互换只记在选中的设备，重连保留，也能关�
   list = remember(list, seen("482913"), 3);
   assert.deepEqual(list.map(d => [d.code, d.swapCtrlCommand]), [["482913", true], ["731205", false]]);
   assert.equal(remember(list, { ...seen("482913"), swapCtrlCommand: false }, 4)[0].swapCtrlCommand, false);
+});
+
+test("自动防窥是可选的设备覆盖值，重连保留且明确关闭不会被丢掉", () => {
+  let list = remember([], seen("482913"), 1);
+  assert.equal(list[0].autoPrivacy, undefined);
+  for (const autoPrivacy of [true, false]) {
+    list = patchDevice(list, seen("482913"), { autoPrivacy });
+    assert.equal(list[0].autoPrivacy, autoPrivacy);
+    list = remember(list, seen("482913"), 2);
+    assert.equal(list[0].autoPrivacy, autoPrivacy);
+  }
+  assert.equal(patchDevice(list, seen("111111"), { autoPrivacy: true }), list);
 });
 
 test("自己起的名字：重连后保留；改回对方的名字或清空就是不另起名字", () => {

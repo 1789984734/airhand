@@ -151,6 +151,11 @@ pub enum Request {
     View(Vec<StreamView>),
     /// 应用会话：选择窗口，或返回窗口列表。
     Application(Option<u32>),
+    /// 只允许应用会话调整已选窗口的可见尺寸。
+    ResizeApplication {
+        id: u32,
+        size: [u32; 2],
+    },
     /// 控制端复制了文本（不会超过 [`airhand_proto::session::MAX_CLIPBOARD_TEXT`]）
     Clipboard(String),
     /// 控制端复制了文件（见 [`crate::files`]）：放进本机剪贴板，本机有程序粘贴时才去取内容。
@@ -158,16 +163,34 @@ pub enum Request {
     ClipboardFiles(crate::files::RemoteOffer),
     /// 打开 / 关闭声音
     Audio(bool),
+    /// 桌面模式切换。平台只会收到权限检查后的实际变化，不会收到被拒绝的请求。
+    ViewOnly(bool),
     /// 让被控端的默认输出静音，不改变声音订阅。仅观看不能使用。
     HostMute(bool),
     /// 打开 / 关闭控制端的麦克风（见 [`MicSink`]）
     Mic(bool),
+    /// 控制端的摄像头：0 拔掉，非零是这次插入的代号。
+    Camera(u32),
+    CameraFrame {
+        generation: u32,
+        jpeg: bytes::Bytes,
+    },
     /// 打开 / 关闭防窥模式（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
     Privacy(bool),
     /// 打开 / 关闭挂机：远程控制结束后防窥一直开着（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
     PrivacyHold(bool),
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
+}
+
+impl Request {
+    /// 仅观看只放行音视频请求。新加的操作默认不允许。
+    fn allowed_for_viewer(&self) -> bool {
+        matches!(
+            self,
+            Self::Settings(_) | Self::Keyframe(_) | Self::View(_) | Self::Audio(_)
+        )
+    }
 }
 
 /// 控制端要看的显示器（[`Request::View`]）落到这台被控端上（`displays` 个显示器，最多同时发 `max` 路）：
@@ -229,7 +252,7 @@ pub trait Platform: Send {
     /// 画面确认交给谁。会话一开始取一次；确认在读任务里就交给它，不经过 [`Platform::request`]
     fn acks(&self) -> Arc<dyn Acks>;
 
-    /// 控制端麦克风的声音交给谁。会话一开始取一次，和画面确认一样在读任务里就交给它。
+    /// 控制端麦克风的声音交给谁。允许控制时，和画面确认一样在读任务里就交给它。
     /// 默认没有（收到的丢掉）：这个平台不接麦克风
     fn mic(&self) -> Option<Arc<dyn MicSink>> {
         None
@@ -368,7 +391,8 @@ where
 {
     let session_id = inc.session_id;
     let mut kick = inc.kick.clone();
-    let (mut io, admitted) = match HostStreams::open(&inc, video_queue, audio_queue, gate).await {
+    let (mut io, mut admitted) = match HostStreams::open(&inc, video_queue, audio_queue, gate).await
+    {
         Ok(r) => r,
         Err(e) => {
             warn!(session_id, "controller not admitted: {e:#}");
@@ -378,6 +402,7 @@ where
     if admitted.admission == Admission::Known {
         info!(session_id, "a known controller connected");
     }
+    let policy = gate.view_only();
     if let SessionMode::DeviceAction(action) = admitted.mode {
         // IK 的第一条消息可被重放：必须先解开本次握手的确认，再检查本机是否已经断开或撤销配对。
         // 不启动采集、终端或输入处理，也不接收第二个操作。
@@ -389,6 +414,8 @@ where
                 confirmed?;
                 if kick.has_changed().unwrap_or(true) || !gate.is_known(&admitted.key) {
                     HostMsg::Bye(ByeReason::Kicked)
+                } else if *policy.borrow() {
+                    HostMsg::DeviceAction(DeviceActionStatus::Unavailable)
                 } else {
                     info!(session_id, ?action, "confirmed device action");
                     HostMsg::DeviceAction(on_action(&admitted, action).await)
@@ -397,6 +424,14 @@ where
         };
         io.out.send(&reply)?;
         return io.close(session_id, Ok(())).await;
+    }
+    // 握手发出决定后，本机设置仍可能改变。
+    if *policy.borrow() {
+        if !matches!(admitted.mode, SessionMode::Desktop | SessionMode::ViewOnly) {
+            io.out.send(&HostMsg::Bye(ByeReason::Kicked))?;
+            return io.close(session_id, Ok(())).await;
+        }
+        admitted.mode = SessionMode::ViewOnly;
     }
     let out = io.out.clone();
     let started = io.started();
@@ -410,7 +445,7 @@ where
         },
     );
     // 终端会话的终端：会话任务被中止时随之放开（算断掉的，留着等控制端接回来）
-    let mut terms = (admitted.mode == airhand_proto::handshake::SessionMode::Terminal)
+    let mut terms = (admitted.mode == SessionMode::Terminal)
         .then(|| platform.terminals())
         .flatten()
         .map(|host| host.session(admitted.key, session_id, out.clone()));
@@ -420,6 +455,8 @@ where
         &mut platform,
         &out,
         &mut io.incoming,
+        policy,
+        io.files.as_ref(),
         &mut kick,
         &mut io.writer,
         &mut terms,
@@ -442,6 +479,8 @@ async fn drive<P: Platform>(
     platform: &mut P,
     out: &Outbox,
     incoming: &mut ControllerReceiver,
+    mut policy: watch::Receiver<bool>,
+    files: Option<&crate::files::Files>,
     kick: &mut watch::Receiver<ByeReason>,
     writer: &mut Writer,
     terms: &mut Option<SessionTerms>,
@@ -452,9 +491,14 @@ async fn drive<P: Platform>(
         out.send(&HostMsg::Bye(*kick.borrow_and_update()))?;
         return Ok(());
     }
+    let desktop = matches!(admitted.mode, SessionMode::Desktop | SessionMode::ViewOnly);
+    let mut view_only = admitted.mode == SessionMode::ViewOnly;
     incoming.set_acks(platform.acks());
-    if let Some(mic) = platform.mic() {
-        incoming.set_mic(mic);
+    if !view_only {
+        incoming.set_mic(platform.mic());
+    }
+    if let Some(files) = files {
+        files.set_paused(view_only);
     }
     // 不等确认就开始（见模块说明）
     platform
@@ -462,7 +506,7 @@ async fn drive<P: Platform>(
             settings: admitted.settings,
             audio: admitted.audio,
             view: admitted.view.clone(),
-            privacy: admitted.privacy,
+            privacy: !view_only && admitted.privacy,
         })
         .await?;
     info!(session_id, "session started");
@@ -474,13 +518,38 @@ async fn drive<P: Platform>(
     watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // 被控端服务还在（踢人的发送端还在）
     let mut kickable = true;
+    let mut locked = false;
+    let mut requested = desktop.then_some(view_only);
 
     loop {
         if kick.has_changed().unwrap_or(false) {
             out.send(&HostMsg::Bye(*kick.borrow_and_update()))?;
             return Ok(());
         }
+        // 本机撤销权限优先于已排队的操作。解除限制只解锁开关，不替观看者开启控制。
+        let restricted = *policy.borrow_and_update();
+        if !desktop && restricted {
+            out.send(&HostMsg::Bye(ByeReason::Kicked))?;
+            return Ok(());
+        }
+        if desktop && (requested.is_some() || locked != restricted) {
+            locked = restricted;
+            let on = requested.take().unwrap_or(view_only) || locked;
+            if on != view_only {
+                if let Some(files) = files {
+                    files.set_paused(on);
+                }
+                incoming.set_mic(if on { None } else { platform.mic() });
+            }
+            // 先确认模式，再重新公布控制能力，控制端不会把它们当作仅观看期间的过期消息。
+            out.send(&HostMsg::ViewOnly { on, locked })?;
+            if on != view_only {
+                view_only = on;
+                platform.request(Request::ViewOnly(on)).await?;
+            }
+        }
         tokio::select! {
+            Ok(()) = policy.changed() => continue,
             c = &mut confirm, if !confirmed => {
                 // 读任务没等到确认就结束了：会话的结果是读任务的错误（见 HostStreams::close）
                 if c.is_err() {
@@ -496,9 +565,11 @@ async fn drive<P: Platform>(
             () = tokio::time::sleep_until(confirm_by), if !confirmed => {
                 bail!("the controller didn't confirm the handshake");
             }
-            req = incoming.recv(), if confirmed || terms.is_none() => {
+            req = incoming.recv(), if confirmed => {
                 match req {
                     None => return Ok(()),
+                    Some(Request::ViewOnly(on)) => requested = desktop.then_some(on),
+                    Some(req) if (view_only || *policy.borrow()) && !req.allowed_for_viewer() => {}
                     // 终端不到平台（见 super::terminal）
                     Some(Request::Terminal(r)) => match terms {
                         Some(t) => t.handle(r).await,
@@ -620,6 +691,7 @@ mod tests {
         confirm: Option<oneshot::Sender<()>>,
         events: mpsc::Sender<u32>,
         kick: watch::Sender<ByeReason>,
+        policy: watch::Sender<bool>,
         control: LaneReceiver,
         task: tokio::task::JoinHandle<Result<()>>,
     }
@@ -648,10 +720,15 @@ mod tests {
 
     /// 还没确认的会话（[`Harness::confirm`]）
     fn unconfirmed(admission: Admission) -> Harness {
+        with_intro(admitted(admission))
+    }
+
+    fn with_intro(intro: Admitted) -> Harness {
         let log = Log::default();
         let (to_host, control_in) = mpsc::channel(16);
         let (events_tx, events) = mpsc::channel(16);
         let (kick, mut kick_rx) = watch::channel(ByeReason::Kicked);
+        let (policy, policy_rx) = watch::channel(false);
         let (confirm_tx, confirm_rx) = oneshot::channel();
         let (out, control, _bulk) = queue::channel();
         let pongs = Arc::new(Mutex::new(Vec::new()));
@@ -668,10 +745,12 @@ mod tests {
             let mut writer = Writer(OwnedTask(tokio::spawn(std::future::pending())));
             drive(
                 7,
-                &admitted(admission),
+                &intro,
                 &mut platform,
                 &out,
                 &mut incoming,
+                policy_rx,
+                None,
                 &mut kick_rx,
                 &mut writer,
                 &mut None,
@@ -687,6 +766,7 @@ mod tests {
             confirm: Some(confirm_tx),
             events: events_tx,
             kick,
+            policy,
             control,
             task,
         }
@@ -848,6 +928,151 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn view_only_accepts_media_but_no_control_requests() {
+        let mut h = with_intro(Admitted {
+            mode: SessionMode::ViewOnly,
+            privacy: true, // 即使控制端在握手里要求防窥也不执行。
+            ..admitted(Admission::Known)
+        });
+        h.confirm();
+        h.settle().await;
+        for msg in [
+            ControllerMsg::Input {
+                t: 0,
+                events: click(),
+            },
+            ControllerMsg::Clipboard { text: "hi".into() },
+            ControllerMsg::Privacy { on: true },
+            ControllerMsg::Mic { enabled: true },
+            ControllerMsg::Camera { generation: 1 },
+            ControllerMsg::Application {
+                id: Some(7),
+                size: None,
+            },
+            ControllerMsg::Application {
+                id: Some(7),
+                size: Some([800, 600]),
+            },
+            ControllerMsg::SelectDisplay { index: 1 },
+            ControllerMsg::Settings(fast()),
+            ControllerMsg::Audio { enabled: false },
+            ControllerMsg::RequestKeyframe {
+                stream: 0,
+                after: 3,
+            },
+        ] {
+            h.send(msg).await;
+        }
+        h.settle().await;
+        assert_eq!(
+            h.log.take(),
+            [
+                Call::Start(Start {
+                    settings: QualitySettings::default(),
+                    audio: true,
+                    view: Vec::new(),
+                    privacy: false,
+                }),
+                Call::Confirmed,
+                Call::Request(Request::View(vec![StreamView::display(1)])),
+                Call::Request(Request::Settings(fast().sanitized())),
+                Call::Request(Request::Audio(false)),
+                Call::Request(Request::Keyframe(Some((0, 3)))),
+            ]
+        );
+        drop(h.to_host);
+        assert!(h.task.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn viewer_switches_in_place_but_host_has_the_last_word() {
+        let mut h = session(Admission::Known);
+        assert!(matches!(
+            h.received().await[..],
+            [HostMsg::ViewOnly {
+                on: false,
+                locked: false
+            }]
+        ));
+        h.log.take();
+        for on in [true, false] {
+            h.send(ControllerMsg::ViewOnly { on }).await;
+            h.send(ControllerMsg::Input {
+                t: 0,
+                events: click(),
+            })
+            .await;
+            assert!(
+                matches!(h.received().await[..], [HostMsg::ViewOnly { on: got, locked: false }] if got == on)
+            );
+            let mut expected = vec![Call::Request(Request::ViewOnly(on))];
+            if !on {
+                expected.push(Call::Request(Request::Input(click())));
+            }
+            assert_eq!(h.log.take(), expected);
+        }
+        h.policy.send_replace(true);
+        assert!(matches!(
+            h.received().await[..],
+            [HostMsg::ViewOnly {
+                on: true,
+                locked: true
+            }]
+        ));
+        h.send(ControllerMsg::ViewOnly { on: false }).await;
+        h.send(ControllerMsg::Clipboard {
+            text: "blocked".into(),
+        })
+        .await;
+        h.send(ControllerMsg::Input {
+            t: 0,
+            events: click(),
+        })
+        .await;
+        h.send(ControllerMsg::Audio { enabled: true }).await;
+        assert!(matches!(
+            h.received().await[..],
+            [HostMsg::ViewOnly {
+                on: true,
+                locked: true
+            }]
+        ));
+        assert_eq!(
+            h.log.take(),
+            [
+                Call::Request(Request::ViewOnly(true)),
+                Call::Request(Request::Audio(true))
+            ]
+        );
+        h.policy.send_replace(false);
+        assert!(matches!(
+            h.received().await[..],
+            [HostMsg::ViewOnly {
+                on: true,
+                locked: false
+            }]
+        ));
+        h.send(ControllerMsg::ViewOnly { on: false }).await;
+        h.settle().await;
+        assert_eq!(h.log.take(), [Call::Request(Request::ViewOnly(false))]);
+    }
+
+    #[tokio::test]
+    async fn restricting_control_closes_non_desktop_sessions() {
+        let mut h = with_intro(Admitted {
+            mode: SessionMode::Application,
+            ..admitted(Admission::Known)
+        });
+        h.confirm();
+        h.settle().await;
+        h.policy.send_replace(true);
+        assert!(matches!(
+            h.received().await[..],
+            [HostMsg::Bye(ByeReason::Kicked)]
+        ));
+    }
+
+    #[tokio::test]
     async fn requests_reach_the_platform_and_pings_are_answered() {
         let mut h = session(Admission::Paired);
         // 会话开始了才把确认交给平台
@@ -876,7 +1101,13 @@ mod tests {
         .await;
         h.send(ControllerMsg::Clipboard { text: "hi".into() }).await;
         h.events.send(9).await.unwrap();
-        assert!(h.received().await.is_empty());
+        assert!(matches!(
+            h.received().await[..],
+            [HostMsg::ViewOnly {
+                on: false,
+                locked: false
+            }]
+        ));
         assert_eq!(*h.pongs.lock().unwrap(), [5]);
         let mut log = h.log.take();
         // 确认、平台自己的事、读任务直接交给平台的画面确认，和控制端的其它消息谁先谁后不一定

@@ -21,6 +21,7 @@ import type { ScrollStyle } from "./scroll-style";
 import type { ThemePref } from "./theme";
 import type { ToolbarEdge } from "./toolbar";
 import type { VisibilityWindow } from "./visibility";
+import type { Wallpaper } from "./wallpaper";
 
 export type Codec = "h264" | "h265" | "av1";
 
@@ -65,6 +66,13 @@ export interface AppWindow {
   title: string;
   width: number;
   height: number;
+  /** 只有选中后的新被控端报告，坐标相对窗口左上角，不含桌面位置。 */
+  frame?: {
+    resizable: boolean;
+    maximized: boolean;
+    captionHeight: number;
+    drag: [number, number][];
+  };
 }
 
 export type ApplicationState = "choose" | "closed" | "locked" | "active" | "inactive" | "minimized" | "failed";
@@ -198,6 +206,7 @@ export interface HostController {
   /** 开的是远程终端（不看画面） */
   terminal: boolean;
   application: boolean;
+  viewOnly: boolean;
 }
 
 export interface LocalTerminal {
@@ -235,6 +244,8 @@ export interface HostState {
   autostart: { on: boolean; enabled: boolean; note: "notInstalled" | "needsApproval" | null } | null;
   lockOnEnd: boolean | null;
   remoteTerminal: boolean | null;
+  /** 本机强制仅观看；旧版服务未提供此设置。 */
+  viewOnly: boolean | null;
   terminals: LocalTerminal[];
   /** macOS：不自动睡眠 */
   preventSleep: boolean | null;
@@ -258,6 +269,7 @@ export type HostAction =
   | { cmd: "forgetPaired" }
   | { cmd: "setLockOnEnd"; on: boolean }
   | { cmd: "setRemoteTerminal"; on: boolean }
+  | { cmd: "setViewOnly"; on: boolean }
   | { cmd: "endTerminal"; number: number }
   | { cmd: "setPreventSleep"; on: boolean }
   | { cmd: "setAutostart"; on: boolean }
@@ -360,6 +372,8 @@ export interface SavedDevice {
   mouse?: MouseMode | null;
   /** 操作这台 Mac 时互换物理 Ctrl 和 Command 键，默认关闭 */
   swapCtrlCommand?: boolean;
+  /** 新建普通控制会话时请求防窥；未设置时继承全局默认值。 */
+  autoPrivacy?: boolean | null;
   /** 对方的端到端加密公钥（64 位十六进制，第一次连上时记下）：之后只认它 */
   hostKey: string | null;
 }
@@ -420,6 +434,8 @@ export interface ConnectOptions {
   /** 终端会话（见 terminal.ts）：对方不传画面和声音，只开终端；不带是桌面会话 */
   terminal?: boolean;
   application?: boolean;
+  /** 以仅观看开始，可在支持切换的会话中更改。 */
+  viewOnly?: boolean;
 }
 
 export interface AvailableTerminal {
@@ -512,6 +528,7 @@ export type SystemAction =
   | "volumeUp"
   | "volumeDown";
 
+export type CameraState = "unsupported" | "available" | "ready" | "streaming" | "busy" | "noDriver" | "noPermission" | "failed";
 export type SessionEvent =
   | {
       type: "hello";
@@ -557,7 +574,9 @@ export type SessionEvent =
   | { type: "clipboard"; text: string }
   /** 被控端能不能接本机的麦克风：会话开始时一次，之后有变化再来；对方的版本旧时没有。detail：出错时的技术信息 */
   | { type: "mic"; state: MicState; detail: string | null }
+  | { type: "camera"; generation: number; state: CameraState }
   | { type: "hostMute"; on: boolean; failed: boolean }
+  | { type: "viewOnly"; on: boolean; locked: boolean }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
   | { type: "privacy"; state: PrivacyState; detail: string | null }
   /** 被控端挂机开着没有（远程控制结束后防窥一直开着、不锁屏）：会话开始时一次，之后有变化再来；对方的版本旧时没有 */
@@ -629,14 +648,16 @@ export type Command =
   | { cmd: "keyframe"; sid: number; stream?: number }
   /** 只看被控端的第 index 个显示器 */
   | { cmd: "display"; sid: number; index: number }
-  | { cmd: "application"; sid: number; window: number | null }
+  | { cmd: "application"; sid: number; window: number | null; size?: [number, number] }
   /** 看被控端的哪几个显示器：第 i 项是第 i 路画面（多屏同时显示） */
   | { cmd: "view"; sid: number; streams: StreamView[] }
   /** 开启 / 关闭被控端的声音 */
   | { cmd: "audio"; sid: number; enabled: boolean }
   | { cmd: "hostMute"; sid: number; on: boolean }
+  | { cmd: "viewOnly"; sid: number; on: boolean }
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */
   | { cmd: "mic"; sid: number; enabled: boolean }
+  | { cmd: "camera"; sid: number; generation: number }
   /** 打开 / 关闭被控端的防窥模式（对方的显示器黑屏） */
   | { cmd: "privacy"; sid: number; on: boolean }
   /** 打开 / 关闭被控端的挂机（远程控制结束后防窥一直开着、不锁屏；对方要支持） */
@@ -662,6 +683,7 @@ export type Command =
 
 /** 桌面版的弹出窗口（Tauri 窗口，按 label 找到它，见 src-tauri/src/popout.rs） */
 export interface PopoutFrames {
+  app(label: string, action: AppWindowAction): Promise<void>;
   setFullscreen(label: string, on: boolean): Promise<void>;
   isFullscreen(label: string): Promise<boolean>;
   /** 把窗口拿到前面（最小化了的先还原） */
@@ -685,6 +707,10 @@ export interface ConsolePrefs {
   /** 全屏时悬浮条从哪条屏幕边缘唤出 */
   toolbarEdge: ToolbarEdge;
 }
+
+export type AppWindowAction =
+  | { type: "drag" | "minimize" }
+  | { type: "fit"; size: [number, number]; maximized: boolean };
 
 /** sid、画面通道和文件请求编号都只在这一条连接内唯一。 */
 export type SessionLink = Pick<Backend,
@@ -732,8 +758,12 @@ export interface Backend {
     load(): Promise<ConsolePrefs>;
     save(prefs: ConsolePrefs): Promise<void>;
   };
+  /** 主页背景只保存在当前设备（桌面版按登录用户，网页版按浏览器）。 */
+  loadWallpaper(): Promise<Wallpaper>;
+  saveWallpaper(value: Wallpaper): Promise<void>;
   /** 桌面版在 config.toml 里记住软件光标开关；网页版由 store 写入浏览器存储。 */
   saveSoftwareCursor?(on: boolean): Promise<void>;
+  savePlayRemoteSound?(on: boolean): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */

@@ -87,8 +87,14 @@ final class RemoteSession {
         return OsKind.of(hostOs)
     }
 
-    /// 只能看（对方是 iPhone / iPad）
-    var viewOnly: Bool { os == .ios }
+    /// 重连沿用当前模式；没有收到被控端的权限消息时不提供切换。
+    private(set) var requestedViewOnly: Bool
+    private(set) var viewOnlyLocked: Bool?
+    private(set) var viewOnlyPending = false
+    var viewOnly: Bool { requestedViewOnly || os == .ios }
+    var viewOnlyLabel: String {
+        L.t(os == .ios ? "view_only_host" : viewOnlyLocked == true ? "view_only_locked" : "view_only")
+    }
 
     @ObservationIgnored private weak var app: AppModel?
     @ObservationIgnored private let client: ControllerClient
@@ -125,7 +131,8 @@ final class RemoteSession {
     @ObservationIgnored private var grantOs = ""
     @ObservationIgnored var onClipboardFiles: ((Int64, [JSON]) -> Void)?
 
-    init(app: AppModel, code: String, resume: String?, hostKey: String?, pairing: String?) {
+    init(app: AppModel, code: String, resume: String?, hostKey: String?, pairing: String?, viewOnly: Bool) {
+        requestedViewOnly = viewOnly
         self.app = app
         self.client = app.controller
         self.code = code
@@ -147,6 +154,8 @@ final class RemoteSession {
             guard let self, !self.viewOnly else { return }
             self.command { Commands.input($0, events) }
         }
+        // 只在新建会话时读偏好。重连沿用这次连接的实际开关。
+        privacyWanted = !viewOnly && (saved?.autoPrivacy ?? false)
     }
 
     func start() {
@@ -204,15 +213,15 @@ final class RemoteSession {
             if closed { break }
             let h = client.handle
             // 画质、显示器、防窥这些状态都在主线程上改：在主线程上读
-            let (settings, privacy, route) = DispatchQueue.main.sync {
-                (currentSettings(), privacyWanted, app?.settings.route ?? .auto)
+            let (settings, privacy, route, only) = DispatchQueue.main.sync {
+                (currentSettings(), privacyWanted, app?.settings.route ?? .auto, requestedViewOnly)
             }
             sentSettings = settings
             let withAudio = audioOn && !background
             sentAudio = withAudio
             // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
             let cmd = Commands.connect(code: code, resume: resume, settings: settings, hostKey: hostKey, pairing: pairing, audio: withAudio,
-                                       privacy: privacy, route: route)
+                                       privacy: privacy && !only, route: route, viewOnly: only)
             let r = Json.parse(Native.ctlCall(h, Json.string(cmd))) ?? ["err": ["kind": "failed", "detail": "bad reply"]]
             if closed {
                 if let ok = r.obj("ok"), let s = ok.int("sid") { _ = Native.ctlCall(h, Json.string(Commands.disconnect(UInt32(s)))) }
@@ -299,6 +308,8 @@ final class RemoteSession {
         grantOs = ok.str("hostOs") ?? ""
         main {
             self.safety = safety?.isEmpty == false ? safety : nil
+            self.viewOnlyLocked = nil
+            self.viewOnlyPending = false
             if !self.grantName.isEmpty, self.saved?.alias.isEmpty != false { self.hostName = self.grantName }
             if !self.grantOs.isEmpty { self.hostOs = self.grantOs }
             self.micState = nil
@@ -416,6 +427,13 @@ final class RemoteSession {
                 }
             }
             onHello()
+        case "viewOnly":
+            let on = e.bool("on"), locked = e.bool("locked")
+            main {
+                self.viewOnlyPending = false
+                self.viewOnlyLocked = locked || self.os == .ios
+                self.applyViewOnly(on || locked || self.os == .ios)
+            }
         case "encoder":
             let info = EncoderInfo(codec: Codec.fromWire(e.str("codec")) ?? .h264, name: e.str("name") ?? "", hardware: e.bool("hardware"),
                                    width: e.int("width") ?? 0, height: e.int("height") ?? 0)
@@ -456,6 +474,7 @@ final class RemoteSession {
         case "clipboard":
             if let text = e.str("text"), !text.isEmpty {
                 main {
+                    guard !self.viewOnly else { return }
                     UIPasteboard.general.string = text
                     self.app?.show(L.t("clipboard_received"))
                 }
@@ -466,13 +485,14 @@ final class RemoteSession {
             guard handle != 0, sid >= 0, !items.isEmpty else { return }
             let r = Json.parse(Native.ctlCall(handle, Json.string(["cmd": "remoteFiles", "sid": sid, "clip": clip])))
             if let key = (r?["ok"] as? NSNumber)?.int64Value {
-                main { ClipFiles.received(key: key, items: items) }
+                main { if !self.viewOnly { ClipFiles.received(key: key, items: items) } }
             }
         case "fileError":
             Log.warn("a clipboard file couldn't be transferred: \(e.str("name") ?? "") (\(e.str("error") ?? ""))")
         case "mic":
             let state = e.str("state")
             main {
+                guard !self.viewOnly else { return }
                 self.micState = state
                 if state != "ready" && state != "preparing" && self.micOn { self.setMic(false) }
             }
@@ -480,6 +500,7 @@ final class RemoteSession {
             guard !viewOnly else { return }
             let on = e.bool("on"), failed = e.bool("failed")
             main {
+                guard !self.viewOnly else { return }
                 let first = self.hostMute == nil
                 self.hostMute = on
                 self.hostMuteFailed = failed
@@ -490,6 +511,7 @@ final class RemoteSession {
             let state = PrivacyState.fromWire(e.str("state"))
             let detail = e.str("detail")
             main {
+                guard !self.viewOnly else { return }
                 let was = self.privacyState
                 // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
                 self.privacyWanted = state.active
@@ -502,10 +524,12 @@ final class RemoteSession {
             let state = GamepadSupport.fromWire(e.str("state"))
             let detail = e.str("detail")
             main {
+                guard !self.viewOnly else { return }
                 self.gamepadDetail = detail
                 self.gamepadState = state
             }
         case "rumble":
+            guard !viewOnly else { return }
             onRumble?(e.int("pad") ?? 0, e.int("large") ?? 0, e.int("small") ?? 0)
         default: break
         }
@@ -570,12 +594,12 @@ final class RemoteSession {
 
     /// 这里的手柄的输入（Gamepads 拼好的）。`now=false` 的和后面的合并
     func gamepad(_ events: [JSON], now: Bool) {
-        if phase == .live, gamepadEnabled { sender.send(events, now: now) }
+        if !viewOnly, phase == .live, gamepadEnabled { sender.send(events, now: now) }
     }
 
     /// 把这里的手柄插到对方电脑上（开关）：关掉时对方拔掉它们
     func setGamepadEnabled(_ on: Bool) {
-        guard on != gamepadEnabled else { return }
+        guard !viewOnly, on != gamepadEnabled else { return }
         if !on, phase == .live, gamepadState != nil {
             sender.send((0..<Gamepads.maxPads).map { Input.gamepadRemoved($0) }, now: true)
         }
@@ -626,6 +650,30 @@ final class RemoteSession {
     }
 
     func selectDisplay(_ index: Int) { command { Commands.display($0, index) } }
+
+    func setViewOnly(_ on: Bool) {
+        guard phase == .live, sid >= 0, !closed, os != .ios,
+              viewOnlyLocked == false, !viewOnlyPending, on != viewOnly else { return }
+        viewOnlyPending = true
+        // 先停止操作，恢复控制必须等对方确认。
+        if on { applyViewOnly(true) }
+        command { Commands.viewOnly($0, on) }
+    }
+
+    private func applyViewOnly(_ on: Bool) {
+        requestedViewOnly = on
+        guard on else { return }
+        sender.clear()
+        mouseLock = false
+        stopMic()
+        micState = nil
+        hostMute = nil
+        hostMuteWanted = false
+        privacyState = nil
+        privacyWanted = false
+        virtualDisplay = nil
+        gamepadState = nil
+    }
 
     func setHostMute(_ on: Bool) {
         guard !viewOnly, hostMute != nil else { return }
@@ -685,6 +733,7 @@ final class RemoteSession {
 
     /// 打开 / 关闭本机麦克风（转发给被控端，它那边的程序当作一个麦克风用）
     func setMic(_ on: Bool) {
+        if on && viewOnly { return }
         if on == micOn { return }
         if on {
             guard micState == "ready" else {
@@ -692,7 +741,7 @@ final class RemoteSession {
                 return
             }
             MicCapture.requestPermission { [weak self] granted in
-                guard let self else { return }
+                guard let self, !self.viewOnly, self.phase == .live else { return }
                 guard granted else {
                     self.app?.show(L.t("mic_denied"))
                     return
@@ -748,7 +797,7 @@ final class RemoteSession {
     }
 
     func sendClipboard(_ text: String) {
-        if !text.isEmpty { command { Commands.clipboard($0, text) } }
+        if !viewOnly, !text.isEmpty { command { Commands.clipboard($0, text) } }
     }
 
     /// 以键盘输入的方式把文本打到对方当前的输入框里
@@ -766,7 +815,7 @@ final class RemoteSession {
     func offerFiles(_ files: [JSON]) -> Bool {
         let h = handle
         let s = sid
-        guard h != 0, s >= 0, !closed else {
+        guard !viewOnly, h != 0, s >= 0, !closed else {
             for f in files { if let fd = f.int("fd") { Darwin.close(Int32(fd)) } }
             return false
         }

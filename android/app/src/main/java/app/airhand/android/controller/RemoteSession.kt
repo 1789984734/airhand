@@ -67,15 +67,23 @@ class RemoteSession(
     private val app: AirhandApp,
     val code: String,
     resume: String?,
-    val mode: Mode,
+    mode: Mode,
     /** 之前记下的对方公钥（我的设备）：只认它，对不上是 hostKeyChanged。null：第一次连 */
     hostKey: String? = null,
     /** 配对码（对方要求配对、或者对方的身份变了要重新配对时用户输入的），只用于这一次连接 */
     pairing: String? = null,
 ) {
-    /** 电视原本就支持手柄，和不发送任何输入的「仅观看」不同。 */
+    /** 电视支持手柄，但不能主动开启远程操作。 */
     enum class Mode { CONTROL, VIEW_ONLY, TV }
-    val viewOnly get() = mode == Mode.VIEW_ONLY
+    data class Access(val viewOnly: Boolean, val locked: Boolean? = null, val pending: Boolean = false)
+    private val initialMode = mode
+    private val _access = MutableStateFlow(Access(mode == Mode.VIEW_ONLY))
+    val access = _access.asStateFlow()
+    val viewOnly get() = access.value.viewOnly
+    val mode get() = when (initialMode) {
+        Mode.CONTROL, Mode.VIEW_ONLY -> if (viewOnly) Mode.VIEW_ONLY else Mode.CONTROL
+        else -> initialMode
+    }
 
     sealed interface Phase {
         data object Connecting : Phase
@@ -142,9 +150,9 @@ class RemoteSession(
      */
     val privacyHold = MutableStateFlow<Boolean?>(null)
 
-    /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持着。跟着对方说的状态变。一开始看设置里的默认值 */
+    /** 新建桌面时读一次设备覆盖值或全局默认值。之后跟随对方报告的状态，重连沿用本次选择。 */
     @Volatile
-    private var privacyWanted = app.settings.value.privacy
+    private var privacyWanted = initialMode == Mode.CONTROL && (saved?.autoPrivacy ?: app.settings.value.privacy)
 
     /**
      * 对方能不能接这里的手柄（Hello 之后对方会说，见 [Gamepads]）。对方不能接（手机、旧版本）、还没说、重连的间隙里为 null：
@@ -306,9 +314,9 @@ class RemoteSession(
                 val withAudio = audioOn.value && !background
                 sentAudio = withAudio
                 // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来。
-                // 「仅观看」不告诉对方（对方不知道这个模式），所以也不能让它开防窥：对方屏幕黑着，这边又什么都不操作
+                // 仅观看只接收画面和声音，不请求防窥。
                 val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted && !viewOnly,
-                    route = app.settings.value.route)
+                    route = app.settings.value.route, viewOnly = viewOnly)
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -406,6 +414,7 @@ class RemoteSession(
     private fun onConnected(h: Long, ok: JSONObject) {
         handle = h
         sid = ok.getInt("sid")
+        _access.value = Access(viewOnly)
         // 光标的槽位是被控端为一个会话分配的：新的会话从头开始
         cursorSlots.clear()
         hostMute.value = null
@@ -527,12 +536,17 @@ class RemoteSession(
                     actions = e.optJSONArray("actions").strings().mapNotNull { SystemAction.fromWire(it) },
                 )
                 hello.value = h
+                if (h.platform == OsKind.IOS) applyAccess(Access(true, locked = true))
                 onHello()
                 displays.value = h.displays
                 currentDisplay.value = h.current
                 if (h.hostname.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = h.hostname
                 // 用户选的格式；自动时选双方都支持的压缩率最高的格式（对方能编码、本机能硬件解码）
                 negotiate(codecs)
+            }
+            "viewOnly" -> {
+                val locked = e.optBoolean("locked") || os == OsKind.IOS
+                applyAccess(Access(locked || e.optBoolean("on"), locked))
             }
             "encoder" -> encoder.value = EncoderInfo(
                 Codec.fromWire(e.optString("codec")) ?: Codec.H264,
@@ -583,6 +597,7 @@ class RemoteSession(
                 val text = e.optString("text")
                 if (text.isNotEmpty() && clipboardSync.value) {
                     scope.launch {
+                        if (viewOnly) return@launch
                         app.clipboard.write(text)
                         _clipboard.tryEmit(text)
                     }
@@ -602,7 +617,7 @@ class RemoteSession(
                     if (!r.has("ok")) return@launch
                     val key = r.getLong("ok")
                     // 不同步剪贴板：不放进本机剪贴板，但别让对方一直等
-                    if (sync) ClipFiles.apply(app, key, items) else Native.filesReady(key)
+                    if (sync && !viewOnly) ClipFiles.apply(app, key, items) else Native.filesReady(key)
                 }
             }
             "fileError" -> Log.w(TAG, "a clipboard file couldn't be transferred: ${e.optString("name")} (${e.optString("error")})")
@@ -627,7 +642,7 @@ class RemoteSession(
                 gamepadDetail.value = e.optStringOrNull("detail")
                 gamepadState.value = GamepadSupport.fromWire(e.optStringOrNull("state"))
             }
-            "rumble" -> onRumble?.invoke(e.optInt("pad"), e.optInt("large"), e.optInt("small"))
+            "rumble" -> if (!viewOnly) onRumble?.invoke(e.optInt("pad"), e.optInt("large"), e.optInt("small"))
         }
     }
 
@@ -639,7 +654,7 @@ class RemoteSession(
 
     /** 这里的手柄的输入（[Gamepads] 拼好的）：电视也发；`now=false` 的和后面的合并 */
     fun gamepad(events: List<Any>, now: Boolean) {
-        if (_phase.value == Phase.Live && gamepadEnabled.value) sender.send(events, now)
+        if (!viewOnly && _phase.value == Phase.Live && gamepadEnabled.value) sender.send(events, now)
     }
 
     /** 把这里的手柄插到对方电脑上（开关）：关掉时对方拔掉它们 */
@@ -807,6 +822,30 @@ class RemoteSession(
     fun setAudio(on: Boolean) {
         audioOn.value = on
         if (on) startAudio() else stopAudio()
+    }
+
+    @Synchronized
+    fun setViewOnly(on: Boolean) {
+        val current = access.value
+        if (current.locked != false || current.pending || current.viewOnly == on ||
+            _phase.value != Phase.Live || mode == Mode.TV) return
+        // 禁止操作立即生效；恢复控制必须等待对方确认。
+        applyAccess(current.copy(viewOnly = on || current.viewOnly, pending = true))
+        command { Commands.viewOnly(it, on) }
+    }
+
+    @Synchronized
+    private fun applyAccess(next: Access) {
+        _access.value = next
+        if (next.viewOnly) {
+            sender.clear()
+            mouseLock.value = false
+            privacyWanted = false
+            hostMuteWanted = false
+            hostMute.value = null
+            resetPrivacy()
+            resetGamepads()
+        }
     }
 
     fun setHostMute(on: Boolean) {

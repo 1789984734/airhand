@@ -55,7 +55,8 @@ final class AppModel {
         var problem: Problem
         /// 是在开终端（输入配对码之后接着开终端）
         var terminal = false
-        var id: String { code + problem.kind + (terminal ? "/terminal" : "") }
+        var viewOnly = false
+        var id: String { code + problem.kind + (terminal ? "/terminal" : viewOnly ? "/viewOnly" : "") }
     }
 
     struct Toast: Equatable, Identifiable {
@@ -112,9 +113,10 @@ final class AppModel {
     // ───────────────────────────── 远程会话 ─────────────────────────────
 
     /// 连接一台设备（首页输入的控制码、我的设备、配对码对话框）。连接过程留在首页，连上了才进入远程画面
-    func connect(code: String, pairing: String? = nil, forgetKey: Bool = false) {
+    func connect(code: String, pairing: String? = nil, forgetKey: Bool = false, viewOnly: Bool? = nil) {
+        let only = viewOnly ?? settings.preferViewOnly
         if let s = session {
-            if s.code == code, pairing == nil, s.phase.isActive {
+            if s.code == code, s.requestedViewOnly == only, pairing == nil, s.phase.isActive {
                 if s.phase == .live { showingSession = true }
                 return
             }
@@ -123,7 +125,7 @@ final class AppModel {
         }
         let saved = devices.get(code)
         let s = RemoteSession(app: self, code: code, resume: saved?.resume.isEmpty == false ? saved?.resume : nil,
-                              hostKey: forgetKey ? nil : saved?.hostKey, pairing: pairing)
+                              hostKey: forgetKey ? nil : saved?.hostKey, pairing: pairing, viewOnly: only)
         session = s
         connectingCode = code
         connectError = nil
@@ -147,7 +149,7 @@ final class AppModel {
             session = nil
             showingSession = false
             if p.needsPairing {
-                pairingFor = PairingRequest(code: s.code, problem: p)
+                pairingFor = PairingRequest(code: s.code, problem: p, viewOnly: s.requestedViewOnly)
             } else {
                 connectError = Messages.problem(p)
             }

@@ -1,6 +1,6 @@
 // 全局状态：标签（主页 / 多屏总览 / 会话）、设置页、我的设备、本机（被控端）、服务器状态等。
-// "我的设备"和桌面版的软件光标开关保存在 config.toml 里（见 actions.ts 的 saveDevices、api.saveSoftwareCursor）；
-// 画面增强、本地光标、滚屏方式、全屏悬浮条位置以及新连接默认的防窥模式、剪贴板同步是这台电脑自己的偏好，和对方无关：
+// 桌面版的"我的设备"、软件光标和播放声音偏好保存在 config.toml 里（见 actions.ts 的 saveDevices、api.saveSoftwareCursor）；
+// 画面增强、本地光标、滚屏方式、悬浮条位置以及新连接默认的防窥模式、剪贴板同步是这台电脑自己的偏好，和对方无关：
 // 桌面版记在 config.toml 里（控制台的 WebView 不保存网页数据，见 api.consolePrefs），网页版记在浏览器的 localStorage 里；
 // 其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
@@ -24,7 +24,7 @@ import { fmtCode, sameDevice } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
-import type { RemoteSession } from "./session";
+import type { DesktopMode, RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
 import { TOOLBAR_EDGES, type ToolbarEdge } from "./toolbar";
 
@@ -47,7 +47,7 @@ export interface Draft {
   /** 只与当前控制码关联，不写入设备记录。 */
   pairing: string;
   /** 当前选择的连接方式。 */
-  mode: "desktop" | "application" | "terminal";
+  mode: DesktopMode | "terminal";
   busy: boolean;
   /** 保存类型而不是文字：切换语言后错误提示也跟着变 */
   error: Problem | null;
@@ -63,7 +63,7 @@ export interface Recent {
 }
 
 const sessionMode = (s: Session): Draft["mode"] =>
-  s.kind === "terminal" ? "terminal" : s.application ? "application" : "desktop";
+  s.kind === "terminal" ? "terminal" : s.initialMode;
 
 /**
  * 等用户确认的操作：关闭窗口会断开所有会话；更换控制码、忘掉配对过的设备、退出 Airhand 都收不回来
@@ -106,6 +106,7 @@ interface State {
   devices: SavedDevice[];
   /** 我的设备能不能保存（桌面版：config.toml）；网页版只在本页面的内存里 */
   devicesSaved: boolean;
+  devicesSaveFailed: boolean;
   confirm: Confirm;
   /** 第一项是主服务器。选择只影响主页，不改变任何已打开的会话。 */
   servers: RelayState[];
@@ -121,6 +122,9 @@ interface State {
   toolbarEdge: ToolbarEdge;
   /** 发起会话和重连时读取；修改设置不会打断当前连接。 */
   route: RoutePolicy;
+  /** 只在新建会话时读取，断线重连沿用会话内的选择。 */
+  playRemoteSound: boolean;
+  soundSaveFailed: boolean;
   /** 画面增强（所有会话通用，见 enhance.ts） */
   enhance: EnhanceLevel;
   /**
@@ -142,6 +146,7 @@ const MAX_RECENT = 8;
 const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SOFTWARE_CURSOR_KEY = "airhand.softwareCursor";
+const PLAY_REMOTE_SOUND_KEY = "airhand.playRemoteSound";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const PRIVACY_KEY = "airhand.privacy";
 const CLIPBOARD_KEY = "airhand.clipboardSync";
@@ -158,21 +163,25 @@ function loadRoute(): RoutePolicy {
 }
 
 /** 桌面版的 WebView 是临时的，和外观一样从配置文件注入；网页版才读浏览器存储。 */
-function loadSoftwareCursor(): boolean {
-  const saved = (globalThis as { __AIRHAND_SOFTWARE_CURSOR__?: boolean }).__AIRHAND_SOFTWARE_CURSOR__;
+const injected = globalThis as { __AIRHAND_SOFTWARE_CURSOR__?: boolean; __AIRHAND_PLAY_REMOTE_SOUND__?: boolean };
+function loadToggle(key: string, saved: boolean | undefined, fallback: boolean): boolean {
   if (typeof saved === "boolean") return saved;
   try {
-    return globalThis.localStorage?.getItem(SOFTWARE_CURSOR_KEY) === "1";
+    const value = globalThis.localStorage?.getItem(key);
+    return value === "1" ? true : value === "0" ? false : fallback;
   } catch {
-    return false;
+    return fallback;
   }
 }
 
-/** 选路偏好只在控制台打开期间记在浏览器的 localStorage 里（不在 config.toml 里） */function saveLocal(key: string, value: string) {
+/** 选路偏好只在控制台打开期间记在浏览器的 localStorage 里（不在 config.toml 里） */
+function saveLocal(key: string, value: string): boolean {
   try {
-    globalThis.localStorage?.setItem(key, value);
+    globalThis.localStorage.setItem(key, value);
+    return true;
   } catch {
     // 存不了（例如浏览器禁用了存储）：只在这次有效
+    return false;
   }
 }
 
@@ -256,6 +265,7 @@ let state: State = {
   recent: [],
   devices: [],
   devicesSaved: false,
+  devicesSaveFailed: false,
   confirm: null,
   servers: [{ ...idleRelay({ server: "", name: "", fingerprint: "" }), link: api }],
   selectedServer: "",
@@ -273,7 +283,10 @@ let state: State = {
   clipboardSync: initial.clipboardSync,
   toolbarEdge: initial.toolbarEdge,
   route: loadRoute(),
-  softwareCursor: loadSoftwareCursor(),};
+  playRemoteSound: loadToggle(PLAY_REMOTE_SOUND_KEY, injected.__AIRHAND_PLAY_REMOTE_SOUND__, true),
+  soundSaveFailed: false,
+  softwareCursor: loadToggle(SOFTWARE_CURSOR_KEY, injected.__AIRHAND_SOFTWARE_CURSOR__, false),
+};
 
 const listeners = new Set<() => void>();
 
@@ -420,6 +433,14 @@ export const store = {
     saveLocal(ROUTE_KEY, route);
     set({ route });
   },
+  setPlayRemoteSound: async (playRemoteSound: boolean) => {
+    if (playRemoteSound === state.playRemoteSound) return;
+    set({ playRemoteSound, soundSaveFailed: false });
+    const soundSaveFailed = api.savePlayRemoteSound
+      ? await api.savePlayRemoteSound(playRemoteSound).then(() => false, () => true)
+      : !saveLocal(PLAY_REMOTE_SOUND_KEY, playRemoteSound ? "1" : "0");
+    if (state.playRemoteSound === playRemoteSound && state.soundSaveFailed !== soundSaveFailed) set({ soundSaveFailed });
+  },
   setToolbarEdge: (toolbarEdge: ToolbarEdge) => {
     if (toolbarEdge === state.toolbarEdge) return;
     set({ toolbarEdge });
@@ -498,12 +519,12 @@ export const store = {
     const ok = back === "grid" ? showGrid(state) : state.sessions.some((s) => s.id === back);
     set({ view: ok ? back : "home" });
   },
-  /** 连上了：切到这个会话的标签，主页上的连接清空（画质的选择留着） */
+  /** 连上了：清空控制码，保留画质。连续打开仅观看会话时不能自动切回控制。 */
   add: (s: Session) =>
     set({
       sessions: [...state.sessions, s],
       view: s.id,
-      draft: { ...emptyDraft(), preset: state.draft.preset },
+      draft: { ...emptyDraft(), preset: state.draft.preset, mode: isDesktop(s) && s.initialMode === "viewOnly" ? "viewOnly" : "desktop" },
       recent: state.recent.filter((r) => !sameDevice(r, s) || r.mode !== sessionMode(s)),
     }),
   /** 关闭会话标签（断开连接）。和浏览器一样，关掉当前标签后显示右边的，没有就显示左边的 */
@@ -548,6 +569,9 @@ export const store = {
     if (v) store.setView(v);
   },
   setDevices: (devices: SavedDevice[], saved = state.devicesSaved) => set({ devices, devicesSaved: saved }),
+  setDevicesSaveFailed: (failed: boolean) => {
+    if (state.devicesSaveFailed !== failed) set({ devicesSaveFailed: failed });
+  },
 
   setConfirm: (confirm: Confirm) => set({ confirm }),
 };

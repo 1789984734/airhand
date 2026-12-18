@@ -265,7 +265,7 @@ pub enum DeviceAction {
     PowerMenu,
 }
 
-/// 第 7 项原来是终端开关。保留桌面（省略）、终端（true）的编码，应用用整数，设备操作用 [5, 操作]：
+/// 第 7 项原来是终端开关。保留桌面（省略）、终端（true）的编码，应用和仅观看用整数，设备操作用 [5, 操作]：
 /// 不认识新模式的被控端必须解码失败，不能退回普通的桌面控制。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SessionMode {
@@ -275,6 +275,8 @@ pub enum SessionMode {
     Application,
     /// 仅限已配对的双方，解开本次握手的 Confirm 后执行一次，返回结果就结束。
     DeviceAction(DeviceAction),
+    /// 只看桌面、听声音。会话中不能切换为控制模式。
+    ViewOnly,
 }
 
 impl SessionMode {
@@ -294,6 +296,7 @@ impl<C> Encode<C> for SessionMode {
             Self::Terminal => e.bool(true)?,
             Self::Application => e.u8(2)?,
             Self::DeviceAction(action) => e.array(2)?.u8(5)?.encode(action)?,
+            Self::ViewOnly => e.u8(3)?,
         };
         Ok(())
     }
@@ -316,6 +319,7 @@ impl<'b, C> Decode<'b, C> for SessionMode {
         }
         match d.u8()? {
             2 => Ok(Self::Application),
+            3 => Ok(Self::ViewOnly),
             _ => Err(minicbor::decode::Error::message("unknown session mode")),
         }
     }

@@ -52,12 +52,15 @@ class SettingsTest {
             assertEquals(null, Quality.parseMbps(bad))
         }
     }
-
     @Test
     fun viewOnlyIsOptInAndRemembered() {
         assertFalse(Settings.parse(JSONObject()).preferViewOnly)
         val viewer = Settings(preferViewOnly = true)
         assertEquals(viewer, Settings.parse(viewer.toJson()))
+        assertFalse(viewer.hostViewOnly)
+        val host = Settings(hostViewOnly = true)
+        assertEquals(host, Settings.parse(host.toJson()))
+        assertFalse(host.preferViewOnly)
     }
 
     @Test

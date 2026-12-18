@@ -28,6 +28,16 @@ struct SessionMenu: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     header
+                    if let locked = session.viewOnlyLocked {
+                        Toggle(isOn: Binding(get: { session.viewOnly }, set: session.setViewOnly)) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(L.t("view_only"), systemImage: "eye")
+                                Text(locked ? session.viewOnlyLabel : L.t("view_only_hint"))
+                                    .font(.footnote).foregroundStyle(Theme.sub)
+                            }
+                        }
+                        .disabled(locked || session.viewOnlyPending || session.phase != .live)
+                    }
                     tiles
                     pages
                 }
@@ -81,6 +91,7 @@ struct SessionMenu: View {
 
     private var statsLine: String {
         var parts: [String] = []
+        if session.viewOnly { parts.append(L.t("view_only")) }
         if let e = session.encoder { parts.append(e.codec.short) }
         if let s = session.stats {
             parts.append("\(Int(s.fps.rounded())) fps")
@@ -107,7 +118,7 @@ struct SessionMenu: View {
                     session.setMic(!session.micOn)
                 }
             }
-            if computer {
+            if computer && !session.viewOnly {
                 tile(ui.effectiveMode == "touch" ? "hand.point.up.left" : "rectangle.and.hand.point.up.left",
                      ui.effectiveMode == "touch" ? L.t("mode_touch") : L.t("mode_trackpad")) {
                     actions.mode(ui.effectiveMode == "touch" ? "trackpad" : "touch")
@@ -121,7 +132,7 @@ struct SessionMenu: View {
             if !session.viewOnly {
                 tile("doc.badge.arrow.up", L.t("menu_files")) { actions.files() }
             }
-            tile("hand.raised", L.t("menu_help")) { actions.tips() }
+            if !session.viewOnly { tile("hand.raised", L.t("menu_help")) { actions.tips() } }
             tile("rectangle.portrait.and.arrow.forward", L.t("menu_minimize")) { actions.minimize() }
             tile("xmark.circle.fill", L.t("disconnect"), tint: Theme.bad) { actions.disconnect() }
         }
@@ -187,7 +198,7 @@ struct SessionMenu: View {
                 }
             }
             // 手柄：对方说了它能不能接才有；点开是开关、现在怎么样、这里用过的手柄
-            if let g = session.gamepadState {
+            if let g = session.gamepadState, !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { GamepadPage(session: session) } label: {
                     row("gamecontroller.fill", L.t("gamepads"), value: L.t(session.gamepadEnabled && g == .ready ? "on" : "off"))

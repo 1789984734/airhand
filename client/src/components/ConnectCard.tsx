@@ -9,7 +9,13 @@ import { useT, type MsgKey } from "../lib/i18n";
 import { problemText } from "../lib/messages";
 import { CODEC_LABEL, PRESETS, presetDesc, presetName, presetSettings } from "../lib/presets";
 import { selectedRelay, store, useStore } from "../lib/store";
-import { IconAppWindow, IconArrowRight, IconClipboard, IconClose, IconInfo, IconMonitor, IconTerminal, IconWarn } from "./Icons";
+import { IconAppWindow, IconArrowRight, IconClipboard, IconClose, IconEye, IconInfo, IconMonitor, IconServer, IconTerminal, IconWarn } from "./Icons";
+import { GlassSelect, LiquidChoices } from "./LiquidGlass";
+import crystal from "./crystal.svg";
+
+const MODES = [
+  ["desktop", IconMonitor], ["viewOnly", IconEye], ["application", IconAppWindow], ["terminal", IconTerminal],
+] as const;
 
 export function ConnectCard() {
   const t = useT();
@@ -36,12 +42,12 @@ export function ConnectCard() {
 
   // 只在进入主页、取消或连接失败时聚焦。编辑控制码导致配对栏收起时，不能再选中刚输入的数字。
   useEffect(() => {
-    if (busy) {
-      setFeedback(null);
-      setPairingError(false);
-      setEditingPairing(false);
-      return;
-    }
+    setFeedback(null);
+    setPairingError(false);
+    setEditingPairing(false);
+    if (busy) return;
+    // 触屏首屏不主动弹出数字键盘，给模式选择和设备列表留出空间。
+    if (homeFocus === 0 && !store.get().draft.error && matchMedia("(pointer: coarse)").matches) return;
     const input = pairingInput.current ?? codeInput.current;
     input?.focus();
     input?.select();
@@ -93,12 +99,18 @@ export function ConnectCard() {
     setFeedback(null);
     const options = { pairing: pairing || null };
     if (terminal) void openTerminal(code, options);
-    else void openSession(code, presetSettings(preset, codec), { ...options, application });
+    else void openSession(code, presetSettings(preset, codec), { ...options, mode });
   };
 
   return (
     <section className="card connect-card" aria-labelledby="connect-title">
-      <h1 className="card-title" id="connect-title">{t("connect.title")}</h1>
+      <div className="connect-heading">
+        <h1 className="card-title" id="connect-title">{t("connect.title")}</h1>
+        <div className={`crystal-mark ${busy ? "busy" : ""}`} aria-hidden>
+          <img src={crystal} alt="" draggable={false} />
+          <img src={crystal} alt="" draggable={false} />
+        </div>
+      </div>
       <form className="connect-form" method="post" noValidate onSubmit={(e) => {
         e.preventDefault();
         connect();
@@ -109,7 +121,7 @@ export function ConnectCard() {
               <label htmlFor="connect-relay">{t("server.title")}</label>
               <button type="button" className="text-btn" onClick={() => store.openSettings("server")}>{t("server.manage")}</button>
             </div>
-            <select className="relay-select" id="connect-relay" name="relay" disabled={busy || saving}
+            <GlassSelect icon={IconServer} id="connect-relay" name="relay" disabled={busy || saving}
               value={relay.server} onChange={(e) => {
                 store.selectServer(e.currentTarget.value);
                 setFeedback(null);
@@ -121,20 +133,20 @@ export function ConnectCard() {
                   {[i === 0 ? t("server.primary") : r.name, r.server].filter(Boolean).join(" · ")}
                 </option>
               ))}
-            </select>
+            </GlassSelect>
           </div>
         )}
-        <fieldset className="choices modes" disabled={busy}>
+        <LiquidChoices className="modes" count={MODES.length} index={MODES.findIndex(([id]) => id === mode)} disabled={busy}>
           <legend className="visually-hidden">{t("connect.mode")}</legend>
-          {(["desktop", "application", "terminal"] as const).map((value) => (
-            <label key={value}>
-              <input type="radio" name="mode" value={value} checked={mode === value}
+          {MODES.map(([value, Icon]) => (
+            <label key={value} title={t(`connect.${value}`)}>
+              <input type="radio" name="mode" value={value} checked={mode === value} aria-label={t(`connect.${value}`)}
                 onChange={() => store.patchDraft({ mode: value, ...(!pairingProblem && { error: null }) })} />
-              <span>{value === "terminal" ? <IconTerminal size={18} /> : value === "application" ? <IconAppWindow size={18} /> : <IconMonitor size={18} />}
-                {t(`connect.${value}`)}</span>
+              <span><Icon size={24} /><span className="mode-long">{t(`connect.${value}`)}</span>
+                <span className="mode-short">{t(`connect.short.${value}`)}</span></span>
             </label>
           ))}
-        </fieldset>
+        </LiquidChoices>
 
         <div className="field">
           <div className="field-label">
@@ -174,7 +186,7 @@ export function ConnectCard() {
         </div>
 
         {showPairing && (
-          <div className="field">
+          <div className="field pairing-field">
             <label className="field-label" htmlFor="connect-pairing">{t("connect.pairing")}</label>
             <input id="connect-pairing" name="pairing" className="pairing-input" ref={pairingInput} value={pairing}
               required={pairingProblem} inputMode="numeric" autoComplete="off" placeholder="000 000" disabled={busy} enterKeyHint="go"
@@ -199,21 +211,15 @@ export function ConnectCard() {
         )}
 
         {terminal ? (
-          <div className="terminal-explainer"><IconInfo size={17} /><p>{t("connect.terminalTip")}</p></div>
+          <div className="terminal-explainer"><IconInfo size={20} /><p>{t("connect.terminalTip")}</p></div>
         ) : (
-          <div className="field">
+          <div className="field quality-field">
             <div className="field-label">
               <span id="quality-title">{t("connect.quality")}</span>
               <span className="codec-hint">{t("connect.prefer", { codec: CODEC_LABEL[codec] })}</span>
             </div>
-            <select className="compact-presets" value={preset} disabled={busy} aria-labelledby="quality-title"
-              onChange={(e) => {
-                const choice = PRESETS.find((p) => p.id === e.currentTarget.value);
-                if (choice) store.patchDraft({ preset: choice.id });
-              }}>
-              {PRESETS.map(({ id }) => <option key={id} value={id}>{presetName(id)}</option>)}
-            </select>
-            <fieldset className="choices presets" disabled={busy} aria-labelledby="quality-title">
+            <LiquidChoices className="presets" count={PRESETS.length} index={PRESETS.findIndex((p) => p.id === preset)}
+              disabled={busy} aria-labelledby="quality-title">
               {PRESETS.map(({ id }) => (
                 <label key={id} title={presetDesc(id)}>
                   <input type="radio" name="quality" value={id} checked={preset === id}
@@ -221,16 +227,18 @@ export function ConnectCard() {
                   <span>{presetName(id)}</span>
                 </label>
               ))}
-            </fieldset>
-            <p className="field-hint">{application ? t("connect.applicationTip") : presetDesc(preset)}</p>
+            </LiquidChoices>
+            <p className="field-hint" aria-live="polite"><span key={mode + preset}>
+              {application ? t("connect.applicationTip") : mode === "viewOnly" ? t("connect.viewOnlyTip") : presetDesc(preset)}
+            </span></p>
           </div>
         )}
 
         <div className="card-actions">
-          <button type="submit" className="primary-btn large" disabled={busy || saving || !online}>
+          <button type="submit" className="connect-button" aria-busy={busy} disabled={busy || saving || !online}>
             {busy && <span className="spinner" />}
             <span>{t(busy ? "connect.busy" : terminal ? "connect.openTerminal" : application ? "apps.choose" : "connect.go")}</span>
-            {!busy && <IconArrowRight size={18} />}
+            {!busy && <IconArrowRight size={20} strokeWidth={2} />}
           </button>
           {busy && <button type="button" className="ghost-btn large" onClick={cancelConnect}>{t("connect.cancel")}</button>}
         </div>

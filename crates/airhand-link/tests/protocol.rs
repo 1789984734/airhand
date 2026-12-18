@@ -115,6 +115,7 @@ fn commands() -> Vec<(Value, Command)> {
             Command::Application {
                 sid: 3,
                 window: Some(7),
+                size: None,
             },
         ),
         // 多屏同时显示：第 i 项是第 i 路画面（Android 只看一个显示器，不用它）
@@ -143,10 +144,21 @@ fn commands() -> Vec<(Value, Command)> {
             Command::HostMute { sid: 3, on: true },
         ),
         (
+            json!({ "cmd": "viewOnly", "sid": 3, "on": true }),
+            Command::ViewOnly { sid: 3, on: true },
+        ),
+        (
             json!({ "cmd": "mic", "sid": 3, "enabled": true }),
             Command::Mic {
                 sid: 3,
                 enabled: true,
+            },
+        ),
+        (
+            json!({ "cmd": "camera", "sid": 3, "generation": 7 }),
+            Command::Camera {
+                sid: 3,
+                generation: 7,
             },
         ),
         // 防窥模式（装了虚拟显示器驱动的 Windows 被控端、允许了辅助功能的 macOS 被控端支持）
@@ -260,6 +272,7 @@ fn connect_options() -> (Value, ConnectOptions) {
             privacy: true,
             terminal: false,
             application: false,
+            view_only: false,
         },
     )
 }
@@ -453,6 +466,17 @@ fn fixture_matches_the_implementation() {
 
 #[test]
 fn json_shapes_roundtrip() {
+    assert_eq!(
+        serde_json::from_value::<Command>(
+            json!({"cmd":"application","sid":3,"window":7,"size":[800,600]})
+        )
+        .unwrap(),
+        Command::Application {
+            sid: 3,
+            window: Some(7),
+            size: Some([800, 600])
+        }
+    );
     let f = fixture();
     let events: Vec<InputEvent> = serde_json::from_value(f["input"].clone()).unwrap();
     assert_eq!(events, inputs());
@@ -480,6 +504,11 @@ fn json_shapes_roundtrip() {
     assert_eq!(
         serde_json::from_value::<ConnectOptions>(json).unwrap(),
         opts
+    );
+    assert!(
+        serde_json::from_value::<ConnectOptions>(json!({"viewOnly":true}))
+            .unwrap()
+            .view_only
     );
     // 都可以不带（第一次连、默认画质、不要声音）
     assert_eq!(

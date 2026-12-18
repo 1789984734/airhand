@@ -170,6 +170,9 @@ pub enum Clip {
 
 /// 本机剪贴板的双向同步（桌面版；实现见客户端的 `clipboard.rs`）。
 pub trait ClipboardSync: Send + 'static {
+    /// 切换观看权限时丢掉上一次同步状态，恢复后只转发新复制的内容。
+    fn reset(&mut self);
+
     /// 每隔 [`CLIPBOARD_POLL`] 调用一次，只取已完成的读取结果；不得执行或等待系统剪贴板 IO。
     fn poll(&mut self) -> Option<Clip>;
     /// 写入被控端复制的文本
@@ -220,10 +223,11 @@ pub enum Command {
         #[serde(default)]
         stream: u8,
     },
-    /// 应用会话：选择一个窗口，或停止采集并刷新列表。
+    /// 应用会话：选择一个窗口、停止采集并刷新列表，或调整已选窗口的大小。
     Application {
         sid: u32,
         window: Option<u32>,
+        size: Option<[u32; 2]>,
     },
     /// 只看被控端的第 `index` 个显示器（这一路画面的大小只看画质设置）
     Display {
@@ -246,11 +250,19 @@ pub enum Command {
         sid: u32,
         on: bool,
     },
+    ViewOnly {
+        sid: u32,
+        on: bool,
+    },
     /// 打开 / 关闭本机的麦克风（见模块说明的"麦克风"）：打开之后界面把声音包交给 [`ControllerService::mic`]。
     /// 被控端不支持时什么也不做
     Mic {
         sid: u32,
         enabled: bool,
+    },
+    Camera {
+        sid: u32,
+        generation: u32,
     },
     /// 打开 / 关闭被控端的防窥模式（见模块说明的"防窥模式"）。被控端不支持时什么也不做
     Privacy {
@@ -347,7 +359,9 @@ impl Command {
             | Command::View { sid, .. }
             | Command::Audio { sid, .. }
             | Command::HostMute { sid, .. }
+            | Command::ViewOnly { sid, .. }
             | Command::Mic { sid, .. }
+            | Command::Camera { sid, .. }
             | Command::Privacy { sid, .. }
             | Command::PrivacyHold { sid, .. }
             | Command::Clipboard { sid, .. }
@@ -401,6 +415,9 @@ pub struct ConnectOptions {
     pub terminal: bool,
     #[serde(default)]
     pub application: bool,
+    /// 以仅观看开始桌面会话。
+    #[serde(default)]
+    pub view_only: bool,
 }
 
 #[derive(Clone)]
@@ -430,6 +447,7 @@ struct SessionHandle {
     /// 画面确认（控制数据报）
     feedback: Arc<session::Feedback>,
     mic: Mic,
+    camera: crate::camera::Feed,
     files: Files,
     /// 本机刚公告了文件、对方还没放好时扣住的输入（见 [`ControllerService::command`] 的输入）
     held: Arc<Mutex<Option<VecDeque<ControllerMsg>>>>,
@@ -529,27 +547,21 @@ impl ControllerService {
             opts.settings,
             opts.audio,
             opts.view,
-            opts.privacy,
+            opts.privacy && !opts.view_only,
         );
         intro.route = (opts.route != RoutePolicy::Auto).then_some(opts.route);
-        intro.mode = match (opts.terminal, opts.application) {
-            (false, false) => SessionMode::Desktop,
-            (true, false) => SessionMode::Terminal,
-            (false, true) => SessionMode::Application,
-            (true, true) => return Err(Problem::failed("conflicting session modes")),
+        intro.mode = match (opts.terminal, opts.application, opts.view_only) {
+            (false, false, false) => SessionMode::Desktop,
+            (true, false, false) => SessionMode::Terminal,
+            (false, true, false) => SessionMode::Application,
+            (false, false, true) => SessionMode::ViewOnly,
+            _ => return Err(Problem::failed("conflicting session modes")),
         };
         let (live, grant, link) = self
             .open_link(code, host_key, pairing.as_deref(), opts.resume, &intro)
             .await?;
         self.start_session(
-            code,
-            live,
-            grant,
-            link,
-            ui,
-            frontend,
-            opts.terminal,
-            opts.route,
+            code, live, grant, link, ui, frontend, intro.mode, opts.route,
         )
     }
 
@@ -661,7 +673,7 @@ impl ControllerService {
         link: Established,
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
-        terminal: bool,
+        session_mode: SessionMode,
         policy: RoutePolicy,
     ) -> Result<SessionInfo, Problem> {
         let (peer, safety) = (link.peer, link.safety.clone());
@@ -671,6 +683,7 @@ impl ControllerService {
         let (tx, rx) = queue::channel();
         let (bulk_tx, bulk_rx) = mpsc::channel(BULK_QUEUE);
         let (mic_tx, mic_rx) = mpsc::channel(MIC_QUEUE);
+        let camera = crate::camera::Feed::new();
         let mic = Mic {
             tx: mic_tx,
             on: AtomicBool::new(false),
@@ -684,6 +697,10 @@ impl ControllerService {
             ControllerPeer(Mutex::new(Some((tx.clone(), bulk_tx.clone())))),
             file_streams,
         );
+        let terminal = session_mode == SessionMode::Terminal;
+        let view_only = session_mode == SessionMode::ViewOnly;
+        tx.set_view_only(view_only);
+        files.set_paused(view_only);
         let remote: Arc<Mutex<Option<RemoteOffer>>> = Arc::default();
         // Ping、画面确认：控制数据报，中转上发、直连通着时直连上也发
         let feedback = Arc::new(session::Feedback::new(link.datagrams));
@@ -731,6 +748,7 @@ impl ControllerService {
                 task: Box::pin(direct),
             },
             mic: (grant.session_id, mic_rx, link.mic),
+            camera: (camera.clone(), link.camera),
             files: (files.clone(), files_task),
             remote: remote.clone(),
         };
@@ -757,6 +775,7 @@ impl ControllerService {
                 arrivals,
                 feedback,
                 mic,
+                camera,
                 files,
                 held: Arc::default(),
                 remote,
@@ -797,8 +816,8 @@ impl ControllerService {
                 return s.tx.send(ControllerMsg::RequestKeyframe { after, stream });
             }
             Command::Display { sid, index } => (sid, ControllerMsg::SelectDisplay { index }),
-            Command::Application { sid, window } => {
-                (sid, ControllerMsg::Application { id: window })
+            Command::Application { sid, window, size } => {
+                (sid, ControllerMsg::Application { id: window, size })
             }
             Command::View { sid, mut streams } => {
                 streams.truncate(airhand_proto::MAX_STREAMS as usize);
@@ -806,6 +825,18 @@ impl ControllerService {
             }
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
             Command::HostMute { sid, on } => (sid, ControllerMsg::HostMute { on }),
+            Command::ViewOnly { sid, on } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                // 切入立即停止，切出必须等被控端确认。
+                if on {
+                    s.tx.set_view_only(true);
+                    s.files.set_paused(true);
+                    s.mic.on.store(false, Ordering::Relaxed);
+                    s.camera.request(0);
+                }
+                return s.tx.send(ControllerMsg::ViewOnly { on });
+            }
             Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
             Command::PrivacyHold { sid, on } => (sid, ControllerMsg::PrivacyHold { on }),
             Command::Mic { sid, enabled } => {
@@ -814,9 +845,21 @@ impl ControllerService {
                 s.mic.on.store(enabled, Ordering::Relaxed);
                 return s.tx.send(ControllerMsg::Mic { enabled });
             }
+            Command::Camera { sid, generation } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                if s.tx.view_only() || s.terminal {
+                    return Ok(());
+                }
+                s.camera.request(generation);
+                return s.tx.send(ControllerMsg::Camera { generation });
+            }
             Command::Clipboard { sid, text } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                if s.tx.view_only() {
+                    return Ok(());
+                }
                 // 文字取代之前公告的文件
                 s.files.withdraw();
                 send_clipboard(&s.bulk, text);
@@ -994,7 +1037,7 @@ impl ControllerService {
     pub fn mic(&self, sid: u32, packet: Bytes) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
-        if !s.mic.on.load(Ordering::Relaxed) {
+        if s.tx.view_only() || !s.mic.on.load(Ordering::Relaxed) {
             return Ok(());
         }
         if packet.len() > media::MAX_AUDIO_PACKET || media::AudioHeader::decode(&packet).is_none() {
@@ -1009,6 +1052,15 @@ impl ControllerService {
             debug!(sid, "the microphone queue is full, dropping a packet");
         }
         Ok(())
+    }
+
+    /// 不允许持有旧会话或旧开关代号的采集回调继续送图。
+    pub fn camera(&self, sid: u32, generation: u32, jpeg: Bytes) {
+        if let Some(s) = self.inner.sessions.lock().unwrap().get(&sid)
+            && !s.tx.view_only()
+        {
+            s.camera.push(generation, jpeg);
+        }
     }
 
     /// 断开会话（[`Command::Disconnect`]）

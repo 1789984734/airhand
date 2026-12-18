@@ -6,8 +6,9 @@ import { Popouts } from "./components/PopoutView";
 import { SessionView } from "./components/SessionView";
 import { SettingsView } from "./components/SettingsView";
 import { TitleBar } from "./components/TitleBar";
+import { WallpaperProvider } from "./components/Wallpaper";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
-import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast } from "./lib/actions";
+import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast, syncKeyboardLock } from "./lib/actions";
 import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
@@ -30,12 +31,13 @@ export function App() {
 
 /**
  * 标签页的快捷键（桌面版；网页版里浏览器自己要用这些键）。
- * 正在看一台连着的电脑时一律不处理：键盘归对方（远程画面有焦点时按键根本到不了这里）。
+ * 正在控制对方时键盘归对方；仅观看时保留本机的标签页快捷键。
  */
 function shortcut(e: KeyboardEvent): boolean {
   if (api.kind !== "desktop" || !e.ctrlKey || e.altKey || e.metaKey) return false;
   const st = store.get();
-  if (st.confirm || st.sessions.find((s) => s.id === st.view)?.state === "live") return false;
+  const active = st.sessions.find((s) => s.id === st.view);
+  if (st.confirm || (active?.state === "live" && !(isDesktop(active) && active.viewOnly))) return false;
   const key = e.key.toLowerCase();
   if (e.key === "Tab" || e.key === "PageDown" || e.key === "PageUp") {
     store.cycle(e.shiftKey || e.key === "PageUp" ? -1 : 1);
@@ -63,10 +65,11 @@ function Main() {
     const unVisibility = watchVisibility(document, store.setConsoleHidden, api.frame?.visibilityWindow());
     const unLang = api.onLangChanged(setLang);
     let live = true;
+    // 设备偏好也就绪后才开放连接：直接输入控制码和点击设备要用同一份防窥设置。
     void Promise.all([api.appInfo(), api.serverSettings?.get().catch((e) => {
       console.warn("can't load relay servers", e);
       return undefined;
-    })]).then(([info, cfg]) => {
+    }), loadDevices()]).then(([info, cfg]) => {
       if (!live) return;
       store.configureServers(info, cfg);
       setLang(info.lang);
@@ -78,7 +81,6 @@ function Main() {
     // 自动更新（桌面版）：设置里显示，找到新版本时齿轮上有个小点
     const unUpdate = api.updates?.onChanged(store.setUpdate);
     void api.updates?.status().then(store.setUpdate);
-    void loadDevices();
     void supportedDecoders().then(store.setDecoders);
     // 关闭窗口（标题栏的关闭按钮、任务栏、Alt+F4、macOS 的红灯）：有会话时先确认
     const unClose = api.frame?.onCloseRequested(allowClose);
@@ -138,29 +140,32 @@ function Main() {
   const wasImmersive = useRef(immersive);
   useEffect(() => {
     if (wasImmersive.current && !immersive) void applyFullscreen(false);
+    if (wasImmersive.current && immersive) syncKeyboardLock();
     wasImmersive.current = immersive;
-  }, [immersive]);
+  }, [immersive, view]);
 
   const active = sessions.find((s) => s.id === view);
 
   return (
     <div className={`app ${immersive ? "immersive" : ""}`}>
-      {!immersive && <TitleBar />}
-      <main className="main">
-        {view === "settings" ? (
-          <SettingsView />
-        ) : view === "grid" && sessions.some(isDesktop) ? (
-          <GridView />
-        ) : active?.kind === "terminal" ? (
-          <Suspense fallback={null}>
-            <TerminalView key={active.id} s={active} />
-          </Suspense>
-        ) : active ? (
-          <SessionView key={active.id} s={active} />
-        ) : (
-          <HomeView />
-        )}
-      </main>
+      <WallpaperProvider visible={!active && !immersive}>
+        {!immersive && <TitleBar />}
+        <main className="main">
+          {view === "settings" ? (
+            <SettingsView />
+          ) : view === "grid" && sessions.some(isDesktop) ? (
+            <GridView />
+          ) : active?.kind === "terminal" ? (
+            <Suspense fallback={null}>
+              <TerminalView key={active.id} s={active} />
+            </Suspense>
+          ) : active ? (
+            <SessionView key={active.id} s={active} />
+          ) : (
+            <HomeView />
+          )}
+        </main>
+      </WallpaperProvider>
       <ConfirmDialog />
       {/* 放在单独窗口里的显示器：界面渲染到那些窗口里（portal） */}
       <Popouts />

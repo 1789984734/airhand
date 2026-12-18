@@ -294,20 +294,34 @@ pub enum SessionEvent {
         route: RouteStats,
     },
     /// 被控端发来的提示，由控制台按自己的界面语言显示
-    Notice { notice: NoticeView },
+    Notice {
+        notice: NoticeView,
+    },
     /// 被控端复制了文本（只发给浏览器，见 [`super::Frontend::Browser`]；桌面版直接写入本机剪贴板）
-    Clipboard { text: String },
+    Clipboard {
+        text: String,
+    },
     /// 被控端复制了文件（只发给浏览器、Android，见 [`super::Frontend::Browser`]；桌面版直接放进本机剪贴板）：
     /// 用户选中的那几项。界面要内容时从 [`super::ControllerService::remote_files`] 取（编号是 `clip`）
-    ClipboardFiles { clip: u32, items: Vec<FileEntry> },
+    ClipboardFiles {
+        clip: u32,
+        items: Vec<FileEntry>,
+    },
     /// 剪贴板里的文件传不了（被控端那边的、本机这边的）：`name` 是哪个文件，`error` 是为什么
     /// （例如只能走中转、又超过了服务器允许的大小），界面按自己的语言显示
-    FileError { name: String, error: FileError },
+    FileError {
+        name: String,
+        error: FileError,
+    },
     /// 被控端现在能不能接本机的麦克风（见 [`super`] 的"麦克风"）：会话开始时一次，之后有变化再来。
     /// 被控端不支持（版本旧）时不会有。`detail`：出错时给排查问题用的技术信息（英文）
     Mic {
         state: MicState,
         detail: Option<String>,
+    },
+    Camera {
+        generation: u32,
+        state: airhand_proto::session::CameraState,
     },
     /// 被控端的防窥模式（见 [`super`] 的"防窥模式"）：会话开始时一次，之后有变化再来。
     /// 被控端不支持时不会有。`detail`：没能打开时给排查问题用的技术信息（英文）
@@ -317,9 +331,18 @@ pub enum SessionEvent {
     },
     /// 被控端挂着机没有（见 [`super`] 的"防窥模式"）：远程控制结束后防窥一直开着。会话开始时一次，之后有变化再来。
     /// 被控端不支持（版本旧）时不会有
-    PrivacyHold { on: bool },
+    PrivacyHold {
+        on: bool,
+    },
     /// 本会话请求静音被控端的状态；不支持时不发
-    HostMute { on: bool, failed: bool },
+    HostMute {
+        on: bool,
+        failed: bool,
+    },
+    ViewOnly {
+        on: bool,
+        locked: bool,
+    },
     Applications {
         state: ApplicationState,
         windows: Vec<AppWindow>,
@@ -332,9 +355,15 @@ pub enum SessionEvent {
         detail: Option<String>,
     },
     /// 第 `pad` 个手柄该怎么震（大马达、小马达，0-255），直到下一次；都是 0 是停下
-    Rumble { pad: u8, large: u8, small: u8 },
+    Rumble {
+        pad: u8,
+        large: u8,
+        small: u8,
+    },
     /// 终端会话握手确认后，可接回的终端（没有时也会收到空列表）
-    TerminalAvailable { terminals: Vec<AvailableTerminal> },
+    TerminalAvailable {
+        terminals: Vec<AvailableTerminal>,
+    },
     /// 终端开好了 / 接回来了（`resumed`，见 `airhand_proto::terminal`）。`token`：断线重连之后接回它用的
     /// （32 位十六进制）；`offset`：接下来的输出从第几个字节开始（接回来的比要的晚：中间丢了一段）
     TerminalOpened {
@@ -347,9 +376,16 @@ pub enum SessionEvent {
     },
     /// 终端的输出：解好的文字（一个字符被拆在两条里时，前半截留到下一条）。`bytes`：这些文字是几个字节，
     /// 界面显示了就加到收到的位置上，用来确认（[`super::Command::TerminalAck`]）、接回终端
-    TerminalOutput { term: u32, data: String, bytes: u32 },
+    TerminalOutput {
+        term: u32,
+        data: String,
+        bytes: u32,
+    },
     /// 终端里的程序退出了（输出都已经来了）。`code`：退出码（不知道时没有）
-    TerminalExited { term: u32, code: Option<i32> },
+    TerminalExited {
+        term: u32,
+        code: Option<i32>,
+    },
     /// 终端开不了、接不回来。不认识的原因（对方的版本更新）是 `unavailable`。`detail`：技术信息（英文）
     TerminalFailed {
         term: u32,
@@ -357,7 +393,10 @@ pub enum SessionEvent {
         detail: Option<String>,
     },
     /// `retry=false` 表示对方主动断开，不应自动重连
-    Closed { reason: Problem, retry: bool },
+    Closed {
+        reason: Problem,
+        retry: bool,
+    },
 }
 
 /// [`Notice`] 发给控制台时的 JSON 形状：`{ "kind": "captureFailed", "detail": "..." }`
@@ -565,6 +604,7 @@ pub(super) struct SessionIo {
     pub direct: Direct,
     /// 麦克风：会话 ID、界面交过来的声音包、声音数据报的加密端
     pub mic: (u64, mpsc::Receiver<Bytes>, Sealer),
+    pub camera: (crate::camera::Feed, Sealer),
     /// 剪贴板文件会话和收文件流的任务。
     pub files: (Files, OwnedTask<()>),
     /// 被控端剪贴板里最新的文件（网页版、Android 从这里取）
@@ -612,6 +652,7 @@ pub(super) async fn run(
                 task: direct_task,
             },
         mic: (session_id, mut mic_rx, mut mic_sealer),
+        camera: (camera, camera_sealer),
         files: (files, _files_task),
         remote,
     } = io;
@@ -629,6 +670,8 @@ pub(super) async fn run(
     let files_in = files.clone();
     let files_out = files.clone();
     let mic_paths = paths.clone();
+    let camera_tx = camera.clone();
+    let camera_writer = camera_tx.send(session_id, paths.clone(), camera_sealer);
     let media_paths = paths.clone();
     let mut media = paths.media_changes();
     info!(sid, "session started");
@@ -659,7 +702,7 @@ pub(super) async fn run(
     let st = stats.clone();
     let reporter_stats = stats.clone();
     let clip_in = local_clip.clone();
-    let keyframe_tx = tx.clone();
+    let control_tx = tx.clone();
     // 按着的手柄隔一会儿再告诉被控端一次：它丢掉了晚到的输入、把手柄放回原位的话，这样就又按上了（见 queue 的 Pads）
     let pads_tx = tx.clone();
     let pads = async move {
@@ -732,7 +775,7 @@ pub(super) async fn run(
                         Video::Lost { decoded } => acker.lost(stream, decoded),
                         // 被控端在这一帧之后发过关键帧就不用再编了
                         Video::Keyframe { after } => {
-                            keyframe_tx.send(ControllerMsg::RequestKeyframe { after, stream })?;
+                            control_tx.send(ControllerMsg::RequestKeyframe { after, stream })?;
                         }
                         Video::Frame(_) => unreachable!("delivered as FromHost::Video"),
                     }
@@ -825,6 +868,21 @@ pub(super) async fn run(
                 }
                 // 对方版本新增的提示：不显示
                 HostMsg::Notice(None) => debug!(sid, "skipping a notice from a newer host"),
+                HostMsg::ViewOnly { on, locked } => {
+                    let on = control_tx.set_view_only(on || locked);
+                    if (on || files_in.paused())
+                        && let Some((clip, _)) = &clip_in
+                    {
+                        clip.lock().unwrap().reset();
+                    }
+                    files_in.set_paused(on);
+                    if on {
+                        remote.lock().unwrap().take();
+                        camera.request(0);
+                    }
+                    let _ = out.event(SessionEvent::ViewOnly { on, locked });
+                }
+                HostMsg::Clipboard { .. } if files_in.paused() => {}
                 HostMsg::Clipboard { text } => {
                     // 文字取代被控端之前公告的文件
                     files_in.remote_cleared();
@@ -906,6 +964,12 @@ pub(super) async fn run(
                     media_paths.set_media(if direct { Via::Direct } else { Via::Relay });
                 }
                 HostMsg::PathReport(report) => host_reports.report(report),
+                HostMsg::Camera { generation, state } => {
+                    if !control_tx.view_only() && state.is_known() {
+                        camera.status(generation, state);
+                        let _ = out.event(SessionEvent::Camera { generation, state });
+                    }
+                }
                 HostMsg::Mic { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不显示麦克风）
                     let state = if state.is_known() {
@@ -1081,11 +1145,14 @@ pub(super) async fn run(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
+            if files_out.paused() {
+                continue;
+            }
             // poll 只取后台读任务已完成的结果，锁内不执行或等待剪贴板 IO。
             let got = clip.lock().unwrap().poll();
             // 关闭同步时也要消费变化，否则重新打开时会把旧内容发过去
             let Some(got) = got else { continue };
-            if !enabled.load(Ordering::Relaxed) {
+            if files_out.paused() || !enabled.load(Ordering::Relaxed) {
                 continue;
             }
             match got {
@@ -1145,6 +1212,7 @@ pub(super) async fn run(
         () = clipper => Ok(()),
         () = direct => Ok(()),
         () = mic => Ok(()),
+        () = camera_writer => Ok(()),
         () = notices => Ok(()),
         () = pads => Ok(()),
         r = writer => r.and(Err(Problem::SessionEnded.into())),
@@ -1450,6 +1518,14 @@ mod tests {
             })
             .unwrap(),
             json!({"type": "hostMute", "on": true, "failed": false})
+        );
+        assert_eq!(
+            serde_json::to_value(SessionEvent::ViewOnly {
+                on: true,
+                locked: false
+            })
+            .unwrap(),
+            json!({ "type": "viewOnly", "on": true, "locked": false })
         );
         let c = SessionEvent::Clipboard { text: "hi".into() };
         assert_eq!(

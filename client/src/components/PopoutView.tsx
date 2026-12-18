@@ -1,8 +1,9 @@
 // 弹出窗口里的界面（对方的一个显示器放在单独的窗口里，见 lib/popout.ts）：主窗口的 React 用 portal 渲染进那个窗口，
-// 事件、状态都和主窗口共用。平时工具栏在窗口顶上，全屏时和主窗口一样从选定的边缘唤出。
+// 事件、状态都和主窗口共用。桌面版应用只显示应用本身，管理操作留在主窗口。
 // 画质、声音、键盘这些还在主窗口的工具栏里。
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
+import { api } from "../lib/api";
 import { t, useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import type { Popout } from "../lib/popout";
@@ -45,7 +46,9 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
   // 订阅语言切换（文案直接用导入的 t）
   useT();
   const host = useSessionTitle(s);
-  const title = s.appWindow ? `${s.appWindow.title} · ${host} — Airhand` : `${host} · ${t("session.display", { n: display + 1 })}`;
+  const seamless = s.application && api.kind === "desktop";
+  const title = s.appWindow ? `${s.appWindow.title} · ${host}${seamless ? "" : " — Airhand"}`
+    : `${host} · ${t("session.display", { n: display + 1 })}${s.viewOnly ? ` · ${t("connect.viewOnly")}` : ""}`;
   // 窗口标题（桌面版由 Rust 同步到系统标题栏）
   useEffect(() => p.setTitle(title), [p, title]);
   const fullscreen = p.fullscreen;
@@ -55,7 +58,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
 
   return (
     <>
-      <SessionToolbar fullscreen={fullscreen} popout application={s.application}>
+      {!seamless && <SessionToolbar fullscreen={fullscreen} popout application={s.application}>
         <span className={`dot ${s.state}`} />
         <span className="popout-title ellipsis" title={title}>{title}</span>
         <span className="popout-stats">
@@ -63,7 +66,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         </span>
         {live && st.direct !== null && <RouteIndicator direct={st.direct} route={st.route} target={p} popout />}
         <SystemShortcuts s={s} screen={p.screen} fullscreen={fullscreen} />
-        <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen)} />
+        <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen, !s.viewOnly)} />
         <button
           className="tb-btn icon"
           title={t("session.popIn")}
@@ -76,7 +79,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         >
           <IconPopIn size={17} />
         </button>
-      </SessionToolbar>
+      </SessionToolbar>}
       {!live && (
         <div className="stage-overlay">
           <div className="overlay-card">
@@ -86,7 +89,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           </div>
         </div>
       )}
-      {live && s.application && <ApplicationStatus s={s} />}
+      {live && s.application && (!seamless || !s.appReady || s.appState === "minimized") && <ApplicationStatus s={s} />}
       {live && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
     </>
   );

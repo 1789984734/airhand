@@ -77,8 +77,12 @@ enum Action {
 }
 
 impl State {
-    fn join(&mut self, session_id: u64) {
-        self.live.insert(session_id);
+    fn join(&mut self, session_id: u64, desktop: bool) {
+        if desktop {
+            self.live.insert(session_id);
+        } else {
+            self.live.remove(&session_id);
+        }
     }
 
     /// 会话结束了：`clean` 是正常结束（见模块说明）
@@ -205,16 +209,18 @@ impl Drop for Presence {
 pub struct Slot(Arc<Mutex<Option<Presence>>>);
 
 impl Slot {
-    /// 控制端确认了握手（重复调用没关系）
-    pub fn confirmed(&self, session_id: u64) {
+    /// 控制端确认了握手。重复调用只更新是否实际控制，不经过 leave（切换仅观看不能锁屏）。
+    pub fn confirmed(&self, session_id: u64, desktop: bool) {
         let mut p = self.0.lock().unwrap();
-        if p.is_none() {
-            state().join(session_id);
+        if let Some(existing) = p.as_ref() {
+            debug_assert_eq!(existing.session_id, session_id);
+        } else {
             *p = Some(Presence {
                 session_id,
                 ended: false,
             });
         }
+        state().join(session_id, desktop);
     }
 
     /// 会话结束了：`clean` 是正常结束（控制端断开、本机断开了它），不是的话等它重连（见模块说明）
@@ -469,21 +475,33 @@ mod tests {
     fn a_clean_end_ends_now() {
         let mut s = State::default();
         assert_eq!(s.leave(1, true), Action::Nothing);
-        s.join(1);
+        s.join(1, true);
         assert_eq!(s.leave(1, true), Action::End);
         assert_eq!(s.leave(1, true), Action::Nothing);
+    }
+
+    #[test]
+    fn changing_view_only_does_not_end_a_connection() {
+        let mut s = State::default();
+        s.join(1, true);
+        s.join(1, false);
+        assert_eq!(s.leave(1, true), Action::Nothing);
+
+        s.join(2, false);
+        s.join(2, true);
+        assert_eq!(s.leave(2, true), Action::End);
     }
 
     /// 断线了：等它重连，没回来才结束；过时的等待什么也不做
     #[test]
     fn a_dropped_session_gets_time_to_come_back() {
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         let Action::Wait(first) = s.leave(1, false) else {
             panic!()
         };
         // 回来了，又断了：从这时重新等
-        s.join(2);
+        s.join(2, true);
         let Action::Wait(second) = s.leave(2, false) else {
             panic!()
         };
@@ -496,11 +514,11 @@ mod tests {
     #[test]
     fn a_reconnected_session_keeps_it_going() {
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         let Action::Wait(e) = s.leave(1, false) else {
             panic!()
         };
-        s.join(2);
+        s.join(2, true);
         assert_eq!(s.expire(e), Action::Release);
         assert_eq!(s.leave(2, true), Action::End);
     }
@@ -509,8 +527,8 @@ mod tests {
     #[test]
     fn the_last_one_ends_it() {
         let mut s = State::default();
-        s.join(1);
-        s.join(2);
+        s.join(1, true);
+        s.join(2, true);
         assert_eq!(s.leave(1, true), Action::Release);
         assert_eq!(s.leave(2, true), Action::End);
     }
@@ -519,9 +537,9 @@ mod tests {
     #[test]
     fn a_clean_end_while_one_is_waiting() {
         let mut s = State::default();
-        s.join(1);
-        s.join(2);
-        s.join(3);
+        s.join(1, true);
+        s.join(2, true);
+        s.join(3, true);
         let Action::Wait(e) = s.leave(1, false) else {
             panic!()
         };
@@ -537,13 +555,13 @@ mod tests {
         assert!(!s.stop());
 
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         assert!(s.stop());
         assert!(!s.stop());
         assert_eq!(s.leave(1, false), Action::Nothing);
 
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         let Action::Wait(e) = s.leave(1, false) else {
             panic!()
         };
@@ -556,14 +574,14 @@ mod tests {
     fn someone_at_the_computer_stops_the_wait() {
         let t0 = Instant::now();
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         let Action::Wait(e) = s.leave_at(1, false, t0) else {
             panic!()
         };
         assert_eq!(s.local_input(t0), Action::End);
         assert_eq!(s.expire(e), Action::Nothing);
         // 用过了：下一次断线照样等
-        s.join(2);
+        s.join(2, true);
         assert!(matches!(s.leave_at(2, false, t0), Action::Wait(_)));
     }
 
@@ -572,7 +590,7 @@ mod tests {
     fn a_recent_press_skips_the_wait() {
         let t0 = Instant::now();
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         assert_eq!(s.local_input(t0), Action::Nothing);
         assert_eq!(
             s.leave_at(1, false, t0 + Duration::from_secs(10)),
@@ -581,7 +599,7 @@ mod tests {
 
         // 很久以前按的不算
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         s.local_input(t0);
         assert!(matches!(
             s.leave_at(1, false, t0 + PRESENT),
@@ -594,8 +612,8 @@ mod tests {
     fn others_still_connected() {
         let t0 = Instant::now();
         let mut s = State::default();
-        s.join(1);
-        s.join(2);
+        s.join(1, true);
+        s.join(2, true);
         let Action::Wait(e) = s.leave_at(1, false, t0) else {
             panic!()
         };

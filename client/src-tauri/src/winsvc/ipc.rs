@@ -118,12 +118,19 @@ pub enum ToAgent {
     SetConsolePrefs {
         prefs: crate::config::ConsolePrefs,
     },
+    /// 仅控制本机作为控制端时的默认播放行为。
+    SetPlayRemoteSound {
+        on: bool,
+    },
     /// 主窗口的设置里的"结束远程后锁屏"（见 `crate::host::ending`）：写进 config.toml，马上生效
     SetLockOnEnd {
         on: bool,
     },
     /// 托盘菜单里的"允许远程终端"（见 `crate::host::terminal`）：写进 config.toml，马上生效
     SetRemoteTerminal {
+        on: bool,
+    },
+    SetViewOnly {
         on: bool,
     },
     ReadTerminal {
@@ -357,18 +364,31 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
             }
         }
         ToAgent::SetConsolePrefs { prefs } => {
-            let r =
-                tokio::task::spawn_blocking(move || crate::config::save_console_prefs(&prefs)).await;
+            let r = tokio::task::spawn_blocking(move || crate::config::save_console_prefs(&prefs))
+                .await;
             match r {
                 Ok(Ok(())) => debug!("console preferences saved"),
                 Ok(Err(e)) => warn!("can't save the console preferences: {e:#}"),
                 Err(e) => warn!("can't save the console preferences: {e}"),
             }
         }
+        ToAgent::SetPlayRemoteSound { on } => {
+            let r = tokio::task::spawn_blocking(move || crate::config::save_play_remote_sound(on))
+                .await;
+            match r {
+                Ok(Ok(())) => debug!(on, "remote sound preference saved"),
+                Ok(Err(e)) => warn!("can't save the remote sound preference: {e:#}"),
+                Err(e) => warn!("can't save the remote sound preference: {e}"),
+            }
+        }
         ToAgent::SetLockOnEnd { on } => {
             let hub = hub.clone();
             let _ =
                 tokio::task::spawn_blocking(move || crate::host::set_lock_on_end(&hub, on)).await;
+        }
+        ToAgent::SetViewOnly { on } => {
+            let gate = agent.gate.clone();
+            let _ = tokio::task::spawn_blocking(move || gate.set_view_only(on)).await;
         }
         ToAgent::SetRemoteTerminal { on } => {
             let hub = hub.clone();
@@ -520,6 +540,7 @@ async fn run(
     let mut lang = None;
     let mut theme = None;
     let mut software_cursor = None;
+    let mut play_remote_sound = None;
     let mut update = None;
     let mut prefs = None;
     loop {
@@ -529,6 +550,7 @@ async fn run(
                     lang.take(),
                     theme.take(),
                     software_cursor.take(),
+                    play_remote_sound.take(),
                     update.take(),
                     prefs.take(),
                 ];
@@ -556,6 +578,7 @@ async fn run(
                 ToAgent::SetLanguage { .. } => lang = Some(msg),
                 ToAgent::SetTheme { .. } => theme = Some(msg),
                 ToAgent::SetSoftwareCursor { .. } => software_cursor = Some(msg),
+                ToAgent::SetPlayRemoteSound { .. } => play_remote_sound = Some(msg),
                 ToAgent::SetUpdate { .. } => update = Some(msg),
                 ToAgent::SetConsolePrefs { .. } => prefs = Some(msg),
                 _ => {}
@@ -646,7 +669,7 @@ async fn talk(
     rx: &mut mpsc::UnboundedReceiver<ToAgent>,
     reads: &mut mpsc::Receiver<TerminalRead>,
     seen_running: &mut bool,
-    first: [Option<ToAgent>; 5],
+    first: [Option<ToAgent>; 6],
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut lines = BufReader::new(r).lines();

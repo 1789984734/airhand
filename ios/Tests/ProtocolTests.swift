@@ -98,6 +98,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(same(Commands.display(3, 1), find("display")))
         XCTAssertTrue(same(Commands.audio(3, true), find("audio")))
         XCTAssertTrue(same(Commands.hostMute(3, true), find("hostMute")))
+        XCTAssertTrue(same(Commands.viewOnly(3, true), find("viewOnly")))
         XCTAssertTrue(same(Commands.mic(3, true), find("mic")))
         XCTAssertTrue(same(Commands.clipboard(3, "hi"), find("clipboard")))
         XCTAssertTrue(same(Commands.privacy(3, true), find("privacy")))
@@ -131,6 +132,10 @@ final class ProtocolTests: XCTestCase {
             let c = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: false, route: policy)
             XCTAssertEqual(c.str("route"), policy.rawValue)
         }
+        XCTAssertNil(d["viewOnly"])
+        let v = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: true, viewOnly: true)
+        XCTAssertEqual(v["viewOnly"] as? Bool, true)
+        XCTAssertNil(v["terminal"])
     }
 
     /// 会话事件 `gamepad` 的状态（Rust 的 `GamepadSupport`）；不认识的当作不支持。手柄的状态换算、合并和控制台一样

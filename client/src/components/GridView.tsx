@@ -55,6 +55,7 @@ function Tile({ s }: { s: RemoteSession }) {
         <span className={`dot ${s.state}`} aria-hidden="true" />
         <span className="tile-name">{s.appWindow?.title ?? name}</span>
         {relay && <span className="muted small ellipsis relay-name">{relay}</span>}
+        {s.viewOnly && <span className="badge">{t("connect.viewOnly")}</span>}
         <span className="muted small tile-stats">{s.state === "live" ? sessionStateText(s) : fmtCode(s.code)}</span>
       </div>
       <button

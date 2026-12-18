@@ -164,6 +164,8 @@ data class Settings(
     val clipboardSync: Boolean = true,
     /** 首页选择了仅观看：输入控制码和点设备都按这个方式连接（只影响之后新建的会话） */
     val preferViewOnly: Boolean = false,
+    /** 共享本机时只允许观看，与作为控制端时的连接偏好无关。 */
+    val hostViewOnly: Boolean = false,
 ) {
     fun quality(effective: Codec = Codec.fromWire(codec) ?: Codec.H264) =
         Quality(fps, kbps, maxShort, adaptive, effective)
@@ -218,6 +220,7 @@ data class Settings(
         .put("privacy", privacy)
         .put("clipboardSync", clipboardSync)
         .put("preferViewOnly", preferViewOnly)
+        .put("hostViewOnly", hostViewOnly)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -278,6 +281,7 @@ data class Settings(
                 privacy = o.optBoolean("privacy", d.privacy),
                 clipboardSync = o.optBoolean("clipboardSync", d.clipboardSync),
                 preferViewOnly = o.optBoolean("preferViewOnly", d.preferViewOnly),
+                hostViewOnly = o.optBoolean("hostViewOnly", d.hostViewOnly),
             )
         }
     }
@@ -357,6 +361,8 @@ data class SavedDevice(
     val hostKey: String? = null,
     /** 控制这台 Mac 时互换外接键盘的 Ctrl 和 ⌘（会话菜单的快捷键页里开关，和桌面控制台一样按设备记住） */
     val swapCtrlCommand: Boolean = false,
+    /** 只在新建远程控制会话时请求防窥；null 继承全局默认值。 */
+    val autoPrivacy: Boolean? = null,
 ) {
     fun title(): String = alias?.takeIf { it.isNotBlank() } ?: hostName.takeIf { it.isNotBlank() } ?: ""
 
@@ -369,6 +375,7 @@ data class SavedDevice(
         .put("lastUsed", lastUsed)
         .put("hostKey", hostKey ?: JSONObject.NULL)
         .put("swapCtrlCommand", swapCtrlCommand)
+        .put("autoPrivacy", autoPrivacy ?: JSONObject.NULL)
 
     companion object {
         fun parse(o: JSONObject) = SavedDevice(
@@ -380,6 +387,7 @@ data class SavedDevice(
             lastUsed = o.optLong("lastUsed"),
             hostKey = o.optStringOrNull("hostKey"),
             swapCtrlCommand = o.optBoolean("swapCtrlCommand"),
+            autoPrivacy = o.opt("autoPrivacy") as? Boolean,
         )
     }
 }
@@ -428,6 +436,11 @@ class DeviceStore(context: Context) {
     @Synchronized
     fun setSwapCtrlCommand(code: String, on: Boolean) {
         set(_flow.value.map { if (it.code == code) it.copy(swapCtrlCommand = on) else it })
+    }
+
+    @Synchronized
+    fun setAutoPrivacy(code: String, on: Boolean) {
+        set(_flow.value.map { if (it.code == code) it.copy(autoPrivacy = on) else it })
     }
 
     @Synchronized

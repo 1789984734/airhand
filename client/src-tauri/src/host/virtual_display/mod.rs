@@ -269,6 +269,17 @@ pub fn join(session_id: u64) -> Lease {
 }
 
 impl Lease {
+    /// 转为仅观看时只撤销本会话的防窥请求，不取消其他控制端的防窥。
+    pub(super) fn release_control(&self) {
+        let mut w = HUB.wants.lock().unwrap();
+        w.holders.remove(&self.session_id);
+        if w.holders.is_empty() && !w.hold {
+            w.linger = None;
+        }
+        publish(&w);
+        w.poke();
+    }
+
     /// 控制端打开 / 关闭防窥模式。不能用、不允许时什么也不做（状态里已经说了为什么）。
     /// 关掉时挂机也解除（见模块说明）
     pub fn set_privacy(&self, on: bool) {

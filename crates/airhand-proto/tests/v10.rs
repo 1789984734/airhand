@@ -123,6 +123,20 @@ fn signal_and_handshake_layout() {
     golden(SessionMode::DeviceAction(DeviceAction::PowerMenu), "820503");
     assert!(framing::decode_known::<SessionMode>(&[0x82, 5, 4]).is_err());
     assert!(framing::decode_known::<SessionMode>(&[0x83, 5, 0, 1]).is_err());
+    golden(
+        ControllerIntro {
+            version: SESSION_VERSION,
+            name: "PC".into(),
+            os: "W".into(),
+            settings: QualitySettings::default(),
+            audio: true,
+            view: vec![],
+            privacy: false,
+            mode: SessionMode::ViewOnly,
+            route: None,
+        },
+        "8801625043615785181e190fa0190438f500f580f403",
+    );
     // 防窥模式：开着才写，数组多一项
     golden(
         ControllerIntro {
@@ -275,6 +289,14 @@ fn session_messages_layout() {
         );
     }
     golden(ControllerMsg::Mic { enabled: true }, "820a81f5");
+    golden(ControllerMsg::Camera { generation: 7 }, "82158107");
+    golden(
+        HostMsg::Camera {
+            generation: 7,
+            state: CameraState::Streaming,
+        },
+        "82181a820703",
+    );
     golden(
         HostMsg::Privacy {
             state: PrivacyState::On,
@@ -291,6 +313,14 @@ fn session_messages_layout() {
     );
     golden(ControllerMsg::Privacy { on: true }, "820d81f5");
     golden(ControllerMsg::HostMute { on: true }, "821181f5");
+    golden(ControllerMsg::ViewOnly { on: false }, "821481f4");
+    golden(
+        HostMsg::ViewOnly {
+            on: true,
+            locked: true,
+        },
+        "82181982f5f5",
+    );
     golden(
         HostMsg::HostMute {
             on: true,
@@ -456,8 +486,27 @@ fn multi_display_formats_keep_their_wire_encoding() {
 
 #[test]
 fn application_session_messages() {
-    golden(ControllerMsg::Application { id: None }, "821080");
-    golden(ControllerMsg::Application { id: Some(7) }, "82108107");
+    golden(
+        ControllerMsg::Application {
+            id: None,
+            size: None,
+        },
+        "821080",
+    );
+    golden(
+        ControllerMsg::Application {
+            id: Some(7),
+            size: None,
+        },
+        "82108107",
+    );
+    golden(
+        ControllerMsg::Application {
+            id: Some(7),
+            size: Some([800, 600]),
+        },
+        "8210820782190320190258",
+    );
     golden(
         HostMsg::Applications {
             state: ApplicationState::Active,
@@ -466,10 +515,26 @@ fn application_session_messages() {
                 title: "Test".into(),
                 width: 800,
                 height: 600,
+                frame: None,
             }],
             first_seq: 12,
         },
         "8213830381840764546573741903201902580c",
+    );
+    golden(
+        AppWindow {
+            id: 7,
+            title: "Test".into(),
+            width: 800,
+            height: 600,
+            frame: Some(AppFrame {
+                resizable: true,
+                maximized: false,
+                caption_height: 30,
+                drag: vec![[100, 600]],
+            }),
+        },
+        "8507645465737419032019025884f5f4181e81821864190258",
     );
 }
 

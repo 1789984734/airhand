@@ -8,6 +8,8 @@ Double-click to run (on Windows install it first, see [Windows installation](#wi
 
 On the desktop **Home** page, **This device** shows the details needed to connect to this computer. To connect to another device, see [Controller](#controller).
 
+On desktop and in the web console, **Settings → General → Home wallpaper** lets you pick a preset or a local image (PNG, JPEG or WebP, up to 32 MB). The desktop app saves the wallpaper for the signed-in user and restores it when you reopen the window from the tray or restart the app. The web console stores it in the current browser. Switching back to a preset removes the saved copy, not the original image. This does not change the remote desktop or the host's privacy screen.
+
 The pairing code is hidden by default. Click the eye to reveal it for 30 seconds or until the window loses focus. You can also copy it without revealing it. Only share these codes with someone you trust.
 
 - Whether this computer can be controlled right now (Ready / Connecting to the server / Not connected…), and anything that needs fixing (missing macOS permissions, the host service not running and so on), with a button to fix it
@@ -23,6 +25,8 @@ You can toggle **Lock the screen when remote control ends** in the tray menu wit
 After a network drop the host reconnects automatically with exponential backoff and **gets its old control code back**, even after a server restart. The code is **fixed**: it's saved in `config.toml`, and the server keeps it for this computer however long it stays offline (codes unused for 180 days are released), so it stays the same across restarts and upgrades until you change it.
 
 **Pairing**: the relay server assigns control codes, so it knows all of them; the control code alone therefore doesn't get anyone in (otherwise the server could connect by itself). The first time a controller connects to this computer it has to enter the 6-digit **pairing code** from this computer's Home page; the pairing code never goes through the server. After that this computer remembers the controller and the control code is enough. After 5 wrong pairing codes in a row pairing is paused (Home and the tray menu say so) until you pick a new pairing code. There's no way to turn pairing off. See [Security → End-to-end encryption](security.md#end-to-end-encryption).
+
+**Allow viewing only**: turn this on in **Settings → This device → Remote access**. It applies immediately to current and future desktop sessions, including paired devices. It blocks input, clipboard sync, file sharing, microphone forwarding and device actions such as locking the screen. It ends all remote terminals (even detached ones) and disconnects remote apps. Turning it off lets viewers switch back to control; it doesn't grant control automatically.
 
 **Locking when the remote control ends** (off by default): turn on **Lock the screen when remote control ends** in the tray menu or Settings → This device and this computer locks its screen when the remote control ends, and [privacy mode](#privacy-mode) ends with it (the screen is locked before the monitors come back, so the desktop never shows). It locks right away when the controller disconnects; if the connection dropped, after 30 seconds if it didn't come back; not while another controller is still connected. Disconnecting all controllers, or quitting Airhand while a controller is connected, locks it too. Changes take effect right away (saved as `lock_on_end` in `config.toml`, see [Configuration file](#configuration-file)). With the [hold](#privacy-mode) on, the screen isn't locked and privacy mode stays on until someone at this computer presses Esc 5 times.
 
@@ -59,7 +63,7 @@ On Windows Airhand is installed with its installer, either for all users or just
 - **First install**: administrator accounts choose in the installer (for all users by default). For other accounts the installer asks first: Yes runs it again as administrator (you'll need an administrator password) to install for all users; No installs just for you
 - **Upgrading, reinstalling**: the installer keeps the way Airhand was installed and doesn't ask again. The copy installed for all users needs administrator rights; other accounts get an explanation and then a prompt for an administrator password. If the tray was open before the upgrade, it opens again afterwards (when you upgrade someone's computer remotely, the connection comes back)
 - **Switching between the two**: uninstall first, then install again
-- **Gamepad and microphone driver**: the installer includes [usbip-win2](https://github.com/vadimgrn/usbip-win2) and asks whether to install it when the computer doesn't have it yet (both ways of installing), see [Gamepads](#gamepads) and [Microphone](#microphone)
+- **Virtual USB device driver**: the installer offers [usbip-win2](https://github.com/vadimgrn/usbip-win2) if it's not already installed (both installation modes). It's required for [gamepads](#gamepads), [microphone forwarding](#microphone) and [USB video](#usb-video), but not for ordinary keyboard and mouse control
 
 ### For all users
 
@@ -112,7 +116,7 @@ Released builds of Airhand check GitHub Releases ([sqlpxc/airhand](https://githu
 
 ## Configuration file
 
-Everything Airhand saves is in one `config.toml` (with comments). Settings → About in the main window also shows where it is:
+Airhand's settings are in `config.toml` (with comments); the Home wallpaper is stored separately as described below. Settings → About in the main window also shows where the configuration file is:
 
 | System | Location |
 |---|---|
@@ -128,10 +132,12 @@ Everything Airhand saves is in one `config.toml` (with comments). Settings → A
 | `[[relay]]` | One entry for each additional relay in the desktop controller (up to 16). Set `server` to `host:port`, with an optional `name` and pinned `fingerprint`. Without a pin, Airhand saves the first certificate fingerprint as `remembered` in this entry |
 | `autostart` | Windows: start with Windows, or when you sign in when installed just for you (also in Settings → This device). macOS: a record of Open at login; System Settings is what counts, so editing only this line has no effect. Without it, Open at login hasn't been turned on by default yet (see above) |
 | `language` | UI language, `"zh"` or `"en"`: written when you pick one in Settings (see [Language](#language)). Without it, the system language. On Windows installed for all users it applies to every account on the computer (the file is shared) |
+| `play_remote_sound` | Controller: play remote sound locally on new connections. Defaults to `true`. Change it in Settings → General |
 | `privacy_mode` | Windows, macOS: whether controllers may turn on [privacy mode](#privacy-mode), `true` by default. It isn't in the file by default: add `privacy_mode = false` to keep others from turning it on |
-| `theme` | The main window's appearance: `"system"`, `"light"` or `"dark"`, written when you switch it in Settings → General. Without it, the system's |
+| `theme` | The main window's appearance: `"system"`, `"light"` or `"dark"` (default), written when you switch it in Settings → General. The desktop app stores the Home wallpaper separately as `wallpaper` under `%LOCALAPPDATA%\app.airhand.client\` on Windows or alongside `config.toml` on macOS and Linux. Resetting the wallpaper deletes this file |
 | `lock_on_end` | Lock the screen when the remote control ends (see [Host](#host-default)): written when you switch **Lock the screen when remote control ends** in the tray menu or Settings → This device. Without it Airhand doesn't lock the screen (`false`) |
 | `remote_terminal` | Allow the [remote terminal](#remote-terminal): written when you switch **Allow remote terminal** in Settings → This device. Without it, allowed (`true`) |
+| `host_view_only` | Allow viewing only. Defaults to `false`. When on, overrides individual permissions such as `remote_terminal` |
 | `terminal_shell` | The shell in the [remote terminal](#remote-terminal). On Windows a whole command line (for example `'"C:\Program Files\Git\bin\bash.exe" --login -i'`), on macOS / Linux the shell's path (for example `"/bin/zsh"`). Without it: PowerShell 7 (if installed) or Windows PowerShell on Windows, the signed-in user's own shell on macOS / Linux. Restart Airhand after changing it |
 | `prevent_sleep` | macOS: prevent automatic sleeping (see "Lock screen and sleep" under [Host](#host-default)): written when you switch **Prevent automatic sleeping** in the menu bar or Settings → This device. On a power adapter the Mac then doesn't sleep when idle or with the lid closed. Without it the Mac sleeps as usual (`false`) |
 | `pause_awdl` | macOS: pause AirDrop during remote control (see "Periodic stutter over Wi-Fi" under [Host](#host-default)): written when you switch **Pause AirDrop during remote control** in the menu bar or Settings → This device. Without it nothing is paused (`false`). Setting it to `true` by hand doesn't install the helper; turn it on in Airhand |
@@ -143,7 +149,7 @@ Everything Airhand saves is in one `config.toml` (with comments). Settings → A
 | `[host]` | Maintained by Airhand: this computer's end-to-end identity as a host (`key`), the pairing code and whether pairing is paused, all stored encrypted. Deleting `key` creates a new identity: controllers that connected before will warn that this computer's identity changed |
 | `[[paired]]` | Maintained by Airhand: paired controllers (public key, name, when they paired); they connect without the pairing code. Delete an entry to forget that controller |
 | `[controller]` | Maintained by Airhand: the main window's (the controller's) end-to-end identity (stored encrypted, one per account on Windows). Paired computers recognize this controller by it; delete it and you'll have to pair again |
-| `[[device]]` | **My devices** on Home: names, quality, last connection time, public key `host_key` and resume token are stored per relay address `server` and control code `code`, up to 50 devices in total. To add one by hand, write the 6 digits as `code`. Older entries without `server` belong to the primary relay |
+| `[[device]]` | **My devices** on Home: names, quality, last connection time, public key `host_key` and resume token are stored per relay address `server` and control code `code`, up to 50 devices in total. Optional `auto_privacy` overrides the global privacy default for new desktop control sessions to this device; omit it to inherit the global default. An explicit `false` overrides a global `true`. To add one by hand, write the 6 digits as `code`. Older entries without `server` belong to the primary relay |
 
 - Restart Airhand after editing settings by hand (Quit, then open it again); settings changed in the main window's Settings take effect right away. Airhand keeps your edits and comments when it saves the code or devices
 - **Deleted by accident** (the file or the whole directory): it's recreated with the default settings at startup, and within a few seconds while running. This computer's control code, the server address and fingerprint, the autostart setting (on macOS, the record of Open at login), the UI language, the end-to-end identities, the paired controllers and My devices carry over from before the deletion, so nothing is lost; other settings go back to their defaults
@@ -263,6 +269,12 @@ Uninstall the app in the system: the settings, saved devices and this phone's co
 
 Under **Connect to another device** on Home, choose **Remote desktop**, enter the other device's 6-digit control code (pasting `123 456` works), then click **Connect** or press Enter. For one window on Windows, choose [Remote app](#remote-app). For command-line access only, choose [Terminal](#remote-terminal). In the web console, **Recent connections** clears when you reload or close the page.
 
+**View only**: choose this before connecting or click the eye in the remote desktop toolbar. Click again to resume control without disconnecting. On phones and tablets, use the session menu. You can watch the screen and remote pointer, listen to audio, change quality, select displays and go fullscreen. The session sends no keyboard, mouse, touch, shortcut or gamepad input. Clipboard and file sharing, microphone forwarding and privacy mode are unavailable. Separate display windows and reconnects use the current mode.
+
+If you see “Host allows viewing only”, only the host can lift the restriction. Older hosts require reconnecting to switch modes.
+
+Both devices need a version that supports this mode for in-session switching. Pairing works as usual. The host rejects control requests in a view-only session.
+
 On desktop, the host keeps running, so this computer can still be controlled while you control others. Closing the main window only disconnects the connections in it, and Airhand keeps running in the tray.
 
 - **Connection preference** in **Settings → Server** is saved on the controller for new connections and reconnects, without interrupting current sessions. **Automatic** (default) compares latency and favors direct when close. **Prefer direct** uses a stable direct path for video and audio even when the relay is faster, falling back if it drops. **Relay only** skips candidate exchange and hole punching entirely. Even on direct, the relay carries a copy of control messages.
@@ -355,11 +367,24 @@ While clipboard sync is on (the clipboard button in the toolbar, on by default),
 
 See [Known limitations](limitations.md) for the details.
 
+### Play remote sound on new connections
+
+**Settings → General → Play remote sound** sets the initial playback choice for new desktop connections and defaults to on. Application sessions still start muted. The toolbar’s sound control changes only the current session; reconnecting keeps that session’s choice instead of reading the default again.
+
 ### Mute host speakers
 
 Choose **Sound → Mute host speakers** in the controller toolbar, or use the session menu on a phone or TV. Leave **Play remote sound** on to listen on your device only. Turning off playback or switching tabs won’t turn the host’s speakers back on.
 
 Off by default. Available with Windows 11 (build 20348 or later), macOS and Linux hosts, not in view-only or application sessions or on mobile hosts. It mutes the default output without changing the volume. If several controllers request mute, the original mute state is restored when the last one turns it off or disconnects. Reconnecting requests mute again; sound may play briefly in between. [Device limitations](limitations.md#general)
+
+### USB video
+
+Click the camera on the remote desktop toolbar. Both switches are off by default and reset on switching connections, disconnect or reconnect. Install the driver **where the camera should appear**: usbip-win2 on Windows, or `vhci-hcd`, `uvcvideo` and USB/IP attach privileges on Linux. The unprivileged `uinput` backend cannot attach cameras.
+
+- **Send this computer’s camera** requires support on both ends and control permission. Choose **Airhand Camera** in the remote app. The controller captures and sends encrypted 720p video at up to 30 fps only while an app reads it. The desktop console skips the extra permission prompt, but your operating system may still ask for access. On the web, your browser manages camera permissions and needs a secure context and WebCodecs. Switching to view-only stops forwarding.
+- **Use the remote screen as a local camera** is available on Windows and Linux desktop consoles. Add a Video Capture Device in OBS and choose **Airhand Screen** with device defaults. It includes the first remote display, not the toolbar, local pointer or other windows. The initial resolution is retained (up to 1080p60); later changes are scaled to fit. Minimizing the console does not pause the output. Decoded pixels stay local, with no second network stream.
+
+Other apps with camera access can also read these devices. Allow a few seconds for first-time setup. Each direction can be used by one connection at a time. For voice, enable the microphone separately.
 
 ### Microphone
 
@@ -375,6 +400,7 @@ Send this computer's microphone to the remote computer: programs there (meetings
 
 Keeps the people at the remote computer from seeing what you do: all of its monitors go blank, so only you can see and control it; its keyboard and mouse keep working, it just can't see anything. Toolbar shield button → **Privacy mode**; on a phone (Android, iPhone / iPad) tap the thin line at the edge of the picture → **Privacy mode**, with the current state under the switch.
 
+- **Automatic privacy for new connections**: the desktop and Android global default can be overridden per saved computer under My devices. An unset device inherits the current global default; an explicit off remains off even when the default is on. On iOS, an unset device defaults to off. Only a new ordinary desktop control session reads this preference. View-only, application and terminal sessions do not request privacy mode, and reconnecting keeps the session’s actual choice
 - Windows hosts have to be installed for all users with the [virtual display](#virtual-display) driver; Mac hosts have to allow Airhand Accessibility (which controlling their keyboard and mouse needs anyway). Otherwise the switch is greyed out and the menu says why. There's no such button for Linux and phones
 - **Windows**: turning it on switches the remote computer to a virtual display (at the resolution of its main monitor), the only display left on its desktop, with its own monitors taken off (no signal); this takes a few seconds. You see and control that virtual display. The Start menu, UAC prompts, the lock screen and the mouse pointer are all on it too, nothing shows on the remote monitors. The remote keyboard and mouse keep working (it can't see anything, so it's working blind); Ctrl+Alt+Del works too (Windows' secure attention sequence): it only switches to the secure desktop, which doesn't show on the remote monitors either
 - **Mac**: it's on right away, and you keep seeing and controlling the Mac's own displays, unchanged; at the Mac they go fully black (the backlight stays on), with a black window over each of them as well (only your side doesn't see it). It only blanks the picture, it doesn't block input: the remote keyboard, mouse and trackpad (media keys and gestures included) keep working, so people at the Mac can operate it themselves or watch your picture and work along with it; when they press a key or click, Airhand knows they want the computer (so it doesn't wait for you to reconnect after your connection dropped). For what it can't hide, see [Known limitations](limitations.md#macos)
@@ -408,9 +434,10 @@ Gamepads connected to the computer or phone you control from (Xbox, PlayStation,
 
 From the desktop or web console, control **one already-open window** on a Windows host. Both ends need an updated Airhand. The host needs Windows 10 (1903 or later) or 11 with Windows Graphics Capture support.
 
-1. On Home, choose **Remote app**, enter the control code and pairing code if prompted, and select **Choose a remote app**. You can also use the window icon next to a saved Windows device. The window icon in a desktop session starts a **separate** app session, leaving that desktop connected.
-2. Search by window title and click a result, or press Enter for a single match. Open an app on the host and click **Refresh** if needed. By default the app opens in a separate local window. Turn off **Open in a new window** to use the tab instead. Blocked popups also fall back to the tab.
-3. Move or minimize the local window using its title bar, or resize it to scale the picture. Closing the local window returns the picture to the tab; closing the tab disconnects. The close button **inside the picture** closes the actual remote window. Use **Switch app** in the tab to choose another window, or open more app sessions for the same host.
+1. On Home, choose **Remote app**, enter the control code and pairing code if prompted, and select **Choose a remote app**. In Remote desktop mode you can also use **… → Choose a remote app** next to a saved Windows device. The window icon in a desktop session starts a **separate** app session, leaving that desktop connected.
+2. Search by window title and click a result, or press Enter for a single match. Open an app on the host and click **Refresh** if needed. The desktop console defaults to **Open like a local app**, without a second title bar or an Airhand toolbar. On the web, **Open in a new window** uses a browser popup. Turn off the switch to use the tab instead. Blocked popups also fall back to the tab.
+3. On desktop, drag a blank part of the app’s title bar to move the local window. If the app uses a custom title bar, you can also **Alt-drag** anywhere. Dragging an edge resizes the actual remote window within the limits of the host work area and the app. For older hosts, fixed-size windows and maximized apps, this scales the picture proportionally instead. After minimizing the app you can restore it from the local taskbar.
+4. **The app’s × closes the remote window.** To keep the app open, choose **Move back to the main window** in the Airhand tab. Use **Switch app** to choose another window, or close the tab to disconnect. You can also open more app sessions for the same host.
 
 An app session starts without streaming the desktop. It sends the list of window titles and sizes, then captures only the selected window, even if covered. You can restore a minimized remote window. Closing it, locking Windows or reconnecting requires a fresh selection, never a fallback to the desktop. Separate menus, dialogs and new windows aren't part of the picture; try selecting a titled dialog separately. Capture-protected windows may be unavailable or black.
 
@@ -418,7 +445,7 @@ An app session starts without streaming the desktop. It sends the list of window
 
 ### Remote terminal
 
-On Home, select **Terminal**, enter the control code and click **Open terminal** or press Enter. You can also click the terminal icon next to a device. The terminal opens in a new tab for command-line programs, builds or logs. Nothing is captured or encoded, so it uses next to no bandwidth, and the remote screen doesn't wake up.
+On Home, select **Terminal**, enter the control code and click **Open terminal** or press Enter. You can also click a saved device in this mode, or use **… → Open terminal** next to a device in Remote desktop mode. The terminal opens in a new tab for command-line programs, builds or logs. Nothing is captured or encoded, so it uses next to no bandwidth, and the remote screen doesn't wake up.
 
 - The terminal runs as the **signed-in user** on the remote computer, just like a terminal they open themselves (same `PATH`, home directory and settings): PowerShell 7 (if installed) or Windows PowerShell on Windows, their usual shell on macOS / Linux (as a login shell, so `~/.zprofile` and `~/.bash_profile` are read). To use another shell, set `terminal_shell` in the remote `config.toml` (see [Configuration file](#configuration-file)). When Airhand is installed for all users on Windows, the host is a system service (SYSTEM): it starts a helper process as the signed-in user to run the terminal, so it can't open one while nobody is signed in
 - Authentication is the same as for remote control: only paired controllers can open one, the first time with the remote pairing code. The person at the remote computer can turn off **Allow remote terminal** in Settings → This device: terminal connections are then refused and open terminals end right away. In the Home page's list of who is controlling the computer, controllers with a terminal are marked "Remote terminal"
