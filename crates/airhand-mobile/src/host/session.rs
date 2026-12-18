@@ -302,7 +302,7 @@ impl Platform for Phone {
                 let lane = msg.lane();
                 // 手机的广播中只有剪贴板走大块通道。
                 if self.view_only && lane == SessionLane::Bulk {
-                    return Ok(None);
+                    return Ok(());
                 }
                 match self.out.send_encoded(msg) {
                     Ok(()) => {}
