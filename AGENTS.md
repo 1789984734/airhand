@@ -43,7 +43,8 @@ git rebase <新稳定tag>
 - 当前证书有效期至 2027 年 12 月 22 日。每次发布必须使用同一证书和私钥；换证书会改变 designated requirement，需要重新授予一次 macOS 隐私权限。
 - 不得把签名身份改回 ad-hoc，也不得为不同发布随意更换证书、bundle ID 或更新公钥。
 - GitHub Actions 必需公开变量 `AIRHAND_SERVER`、`AIRHAND_SERVER_FP`，以及签名 Secrets `AIRHAND_MACOS_CERTIFICATE_BASE64`、`AIRHAND_MACOS_CERTIFICATE_PASSWORD`。
-- 当前公开仓库的 macOS/iOS 发布使用 GitHub-hosted 的 `xcode-27` arm64 runner 和 Xcode 27.2；旧版 actionlint 可能尚未识别这个 runner 标签。
+- 个人版发布只构建 Windows 11 x64、macOS Apple Silicon arm64（包括 M4）和 Android arm64-v8a。Android 通过 `AIRHAND_ABIS=arm64-v8a` 限定 ABI；其他发布任务只在上游 `sqlpxc/airhand` 启用，Publish 不依赖或发布它们。
+- 当前公开仓库的 macOS 发布使用 GitHub-hosted 的 `xcode-27` arm64 runner 和 Xcode 27.2；旧版 actionlint 可能尚未识别这个 runner 标签。
 - 可选的更新加速使用 `AIRHAND_UPDATE_PUBLIC_KEY` 和 `AIRHAND_UPDATE_PRIVATE_KEY`；启用后必须始终使用同一密钥对。发布工作流自动把 `AIRHAND_UPDATE_REPO` 设为当前 fork。
 - 本机发布构建也要设置 `AIRHAND_UPDATE_REPO=1789984734/airhand`，以及公开的中转地址和指纹；未设置更新仓库的本地构建不会检查更新。
 - 证书和私钥由用户在“钥匙串访问”中导出为带密码的 `.p12`，再通过 GitHub Actions Secrets 的安全界面配置。不要把私钥、`.p12`、导出密码或更新私钥写入仓库、命令输出、提交、Issue 或 PR。
