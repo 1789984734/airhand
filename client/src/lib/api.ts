@@ -211,7 +211,7 @@ export interface HostController {
 }
 
 export type PrivacyPolicy = "disabled" | "manual" | "automatic";
-export type PrivacyChange = { policy: PrivacyPolicy } | { saver: boolean } | { saverUsb: boolean } | { image: string | null };
+export type PrivacyChange = { policy: PrivacyPolicy } | { saver: boolean } | { saverUsb: boolean } | { localInput: boolean } | { image: string | null };
 
 export interface LocalTerminal {
   number: number;
@@ -261,6 +261,7 @@ export interface HostState {
     policy: PrivacyPolicy | null;
     saver: boolean | null;
     saverUsb: boolean | null;
+    localInput: boolean | null;
     image: boolean;
     revision: number;
     failed: boolean;

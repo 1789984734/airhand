@@ -1,4 +1,4 @@
-//! 本机的防窥策略和 Windows 防窥方式。写入配置成功后才更新运行状态。
+//! 本机的防窥策略、本机输入偏好和 Windows 防窥方式。写入配置成功后才更新运行状态。
 
 use std::sync::Mutex;
 
@@ -14,6 +14,8 @@ pub(crate) fn current() -> PrivacySettings {
     let w = HUB.wants.lock().unwrap();
     PrivacySettings {
         policy: Some(w.policy),
+        #[cfg(target_os = "macos")]
+        local_input: Some(w.allow_local_input),
         #[cfg(windows)]
         saver: super::saver::supported().then_some(w.saver),
         #[cfg(windows)]
@@ -28,6 +30,8 @@ pub(crate) fn current() -> PrivacySettings {
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Change {
     Policy(PrivacyPolicy),
+    #[cfg(target_os = "macos")]
+    LocalInput(bool),
     #[cfg(windows)]
     Saver(bool),
     #[cfg(windows)]
@@ -41,6 +45,8 @@ impl std::fmt::Debug for Change {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Policy(policy) => write!(f, "Policy({policy:?})"),
+            #[cfg(target_os = "macos")]
+            Self::LocalInput(on) => write!(f, "LocalInput({on})"),
             #[cfg(windows)]
             Self::Saver(on) => write!(f, "Saver({on})"),
             #[cfg(windows)]
@@ -65,6 +71,18 @@ pub(crate) fn set(hub: &StatusHub, change: Change) {
             w.set_policy(policy);
             publish(&w);
             w.poke();
+        }),
+        #[cfg(target_os = "macos")]
+        Change::LocalInput(_)
+            if settings.local_input.is_none()
+                || settings.policy == Some(PrivacyPolicy::Disabled) =>
+        {
+            Err(anyhow::anyhow!("local input settings are not available"))
+        }
+        #[cfg(target_os = "macos")]
+        Change::LocalInput(on) => config::save_privacy_allow_local_input(on).map(|()| {
+            settings.local_input = Some(on);
+            HUB.wants.lock().unwrap().allow_local_input = on;
         }),
         #[cfg(windows)]
         _ if settings.saver.is_none() || settings.policy == Some(PrivacyPolicy::Disabled) => {
@@ -116,6 +134,12 @@ mod tests {
         assert_eq!(legacy.policy, None);
         assert_eq!(legacy.saver, Some(true));
         assert_eq!(legacy.saver_usb, None);
+        assert_eq!(legacy.local_input, None);
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            to_value(Change::LocalInput(true)).unwrap(),
+            json!({"localInput": true})
+        );
         #[cfg(windows)]
         assert_eq!(
             to_value(Change::SaverUsb(true)).unwrap(),
