@@ -99,6 +99,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
           : c.cmd === "privacy" || c.cmd === "extend" || c.cmd === "hostMute" || c.cmd === "viewOnly" ? [c.cmd, c.sid, c.on]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
           : c.cmd === "application" ? [c.cmd, c.sid, c.window, ...(c.size ? [plain(c.size)] : [])]
+          : c.cmd === "clipboardSync" ? [c.cmd, c.sid, c.enabled]
           : [c.cmd, c.sid],
         );
       },
@@ -1256,6 +1257,25 @@ test("USB 视频：仅本机能启动摄像头；无读者不采集，旧代和�
   assert.deepEqual(h.calls.filter(c => c[0] === "screen"), [["screen", 1], ["screen", 0]]);
 });
 
+test("剪贴板同步默认关闭，手动开启后重连保持选择", async () => {
+  const attempts: boolean[] = [];
+  const h = sessionHarness(async (_code, _resume, _opts, clipboard) => {
+    attempts.push(clipboard);
+    return granted;
+  });
+  const s = h.create("desktop");
+  await s.start();
+  assert.equal(s.clipboardSync, false);
+  assert.deepEqual(attempts, [false]);
+  s.setClipboardSync(true);
+  assert.equal(s.clipboardSync, true);
+  assert.deepEqual(h.calls.filter(([cmd]) => cmd === "clipboardSync"), [["clipboardSync", 7, true]]);
+  h.event({ type: "closed", reason: { kind: "serverLost" }, retry: true });
+  await s.start();
+  assert.deepEqual(attempts, [false, true]);
+  s.dispose();
+});
+
 test("会话内切换仅观看：立即收回输入，等对方确认才恢复，不能绕过本机限制", async () => {
   const h = sessionHarness(async () => granted);
   const s = h.create("desktop");
@@ -1263,6 +1283,7 @@ test("会话内切换仅观看：立即收回输入，等对方确认才恢复�
   h.event({ type: "hello", hostname: "PC", os: "Windows", platform: "windows", displays: [], current: 0,
     shown: [0], maxStreams: 1, actions: [], codecs: ["h264"] });
   s.setInteractive(true);
+  s.setClipboardSync(true);
   s.setViewOnly(true);
   assert.equal(s.viewOnly, false); // 对方还没声明支持
   h.event({ type: "viewOnly", on: false, locked: false });
