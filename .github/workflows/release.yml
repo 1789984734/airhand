@@ -1,4 +1,4 @@
-# 发布：推送 vX.Y.Z 或 vX.Y.Z-rc.N 的 tag 时编译所有平台，发布到 GitHub Releases。
+# 发布：推送 vX.Y.Z 或 vX.Y.Z-rc.N 的 tag 时，个人版只编译 Windows x64、macOS Apple Silicon、Android arm64-v8a。
 #
 #   git tag -a v0.4.0-rc.1 -m "版本 0.4.0-rc.1" && git push origin v0.4.0-rc.1   → Pre-release
 #   git tag -a v0.4.0      -m "版本 0.4.0"      && git push origin v0.4.0        → 正式版（标为 Latest）
@@ -8,7 +8,7 @@
 #
 # 自动更新：发布的客户端都编译进 AIRHAND_UPDATE_REPO = 这个仓库，从它的 Releases 检查更新：正式版通道只看标成 Latest 的，
 # 预发布版通道也看 Pre-release。桌面和 Android 配置了更新公钥后只按签名清单校验；没配置时仅直连，用 GitHub 的摘要或 SHA256SUMS.txt。
-# 所以改文件名时要一起改客户端（client/src-tauri/src/update/、android/.../core/Update.kt、ios/Airhand/Core/Updater.swift）。
+# 所以改文件名时要一起改客户端（client/src-tauri/src/update/、android/.../core/Update.kt）。
 # Android 的自动更新要求每次用同一个密钥签名（配置下面的 ANDROID_KEYSTORE_*），否则系统装不上。
 #
 # 需要在仓库 Settings → Secrets and variables → Actions 里配置：
@@ -27,27 +27,14 @@
 #                      ANDROID_KEY_PASSWORD       密钥密码（和 keystore 密码相同可以不填）
 #
 # 发布的文件（V = 版本号，如 0.4.0-rc.1）：
-#   Airhand_V_windows-x64-setup.exe      Windows 安装包（NSIS）
-#   Airhand_V_macos-arm64.dmg            macOS Apple 芯片
-#   Airhand_V_macos-x64.dmg              macOS Intel
-#   Airhand_V_linux-x64.deb              Linux x64
-#   Airhand_V_linux-arm64.deb            Linux arm64
-#   Airhand_V_android.apk                Android（arm64-v8a / armeabi-v7a / x86_64）
-#   Airhand_V_ios-unsigned.ipa           iOS / iPadOS（未正式签名）
-#   airhand-server_V_linux-x64.tar.gz    中转服务器
-#   airhand-server_V_linux-arm64.tar.gz
-#   airhand-server_V_windows-x64.zip
+#   Airhand_V_windows-x64-setup.exe      Windows 11 x64 安装包（NSIS）
+#   Airhand_V_macos-arm64.dmg            macOS Apple Silicon（包括 M4）
+#   Airhand_V_android.apk                Android arm64-v8a
 #   SHA256SUMS.txt
 #   Airhand-update.json                 更新清单和签名（配置了更新密钥时）
 #
-# Docker 镜像（linux/amd64 + linux/arm64）推送到这个仓库的 GitHub Container Registry，显示在仓库首页右侧的 Packages 里：
-#   ghcr.io/<owner>/airhand-server       中转服务器（server/Dockerfile）
-#   ghcr.io/<owner>/airhand-web          网页控制台（web/Dockerfile）
-# 标签：每个版本都打 V（如 0.4.0-rc.1）；正式版另外更新 X.Y（如 0.4）和 latest。
-# 每个平台在原生机器上编译（不用 QEMU 模拟），先只按摘要推送、不打标签；所有平台都编译成功后，在 Publish 里公开 Release 之前
-# 合成多平台镜像、打上标签。用的是 GITHUB_TOKEN，不用另外配置 Secret。
-# 包第一次推送后默认是私有的：在仓库首页 Packages → 包 → Package settings → Change visibility 改成 Public（两个包各改一次），
-# 别人才能不登录直接 docker pull。
+# 上游的 Linux、iOS、中转服务器和 Docker 任务保留定义，仅在 sqlpxc/airhand 启用，减少个人分支 rebase 的冲突。
+# Publish 只依赖上述三个客户端任务，不发布其他安装包、中转服务器或 Docker 镜像。
 name: Release
 
 on:
@@ -70,7 +57,7 @@ env:
   AIRHAND_UPDATE_REPO: ${{ github.repository }}
   AIRHAND_UPDATE_PUBLIC_KEY: ${{ vars.AIRHAND_UPDATE_PUBLIC_KEY }}
   CARGO_TERM_COLOR: always
-  # macOS / iOS 用的 Xcode（xcode-27 机器上装着的版本之一），和开发时用的一致
+  # macOS 用的 Xcode（xcode-27 机器上装着的版本之一），和开发时用的一致
   XCODE_VERSION: "27.2"
 
 defaults:
@@ -134,7 +121,6 @@ jobs:
             echo "- Pre-release: $prerelease"
             echo "- Server: \`$AIRHAND_SERVER\`"
             echo "- Updates from: \`$AIRHAND_UPDATE_REPO\`"
-            echo "- Docker images: \`$registry/airhand-server\`, \`$registry/airhand-web\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # ───────────── 桌面客户端 ─────────────
@@ -190,6 +176,7 @@ jobs:
           if-no-files-found: error
 
   linux:
+    if: ${{ github.repository == 'sqlpxc/airhand' }}
     name: Linux ${{ matrix.arch }}
     needs: prepare
     strategy:
@@ -258,10 +245,7 @@ jobs:
         include:
           - arch: arm64
             target: aarch64-apple-darwin
-          - arch: x64
-            target: x86_64-apple-darwin
-    # Xcode 27 只有 Apple 芯片的机器：Intel 版在上面交叉编译。Xcode 27 的 SDK 仍然能编 x86_64（部署目标低于
-    # macOS 27 即可，这里是 13）；C 依赖由 cc / cmake 按 --target 编（cmake-rs 会设 CMAKE_OSX_ARCHITECTURES）
+    # Apple Silicon 原生构建，可在 M4 及其他 Apple 芯片 Mac 上运行。
     runs-on: xcode-27
     timeout-minutes: 90
     env:
@@ -356,6 +340,7 @@ jobs:
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      AIRHAND_ABIS: arm64-v8a
     steps:
       - uses: actions/checkout@v6
 
@@ -366,7 +351,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: aarch64-linux-android
 
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
@@ -443,6 +428,7 @@ jobs:
           if-no-files-found: error
 
   ios:
+    if: ${{ github.repository == 'sqlpxc/airhand' }}
     name: iOS
     needs: prepare
     # 代码用到了新 SDK 的接口（如 allowBluetoothHFP），macos-15 默认的 Xcode 16.4 编不过；和开发时一样用 Xcode 27
@@ -493,6 +479,7 @@ jobs:
   # ───────────── 中转服务器 ─────────────
 
   server-linux:
+    if: ${{ github.repository == 'sqlpxc/airhand' }}
     name: Server linux-${{ matrix.arch }}
     needs: prepare
     strategy:
@@ -538,6 +525,7 @@ jobs:
           if-no-files-found: error
 
   server-windows:
+    if: ${{ github.repository == 'sqlpxc/airhand' }}
     name: Server windows-x64
     needs: prepare
     runs-on: windows-latest
@@ -572,6 +560,7 @@ jobs:
 
   # 每个镜像、每个平台在原生机器上编译，只按摘要推送（不打标签）；摘要交给 Publish 合成多平台镜像、打标签（见文件开头）
   docker:
+    if: ${{ github.repository == 'sqlpxc/airhand' }}
     name: Docker ${{ matrix.image }} ${{ matrix.arch }}
     needs: prepare
     strategy:
@@ -650,16 +639,14 @@ jobs:
 
   release:
     name: Publish
-    needs: [prepare, windows, linux, macos, android, ios, server-linux, server-windows, docker]
+    needs: [prepare, windows, macos, android]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
-      packages: write
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
-      REGISTRY: ${{ needs.prepare.outputs.registry }}
       TAG: ${{ github.ref_name }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -668,18 +655,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # 要发布的文件。不放进 Release 的：Docker 镜像的摘要（docker-digest-*）和 Docker 的构建记录（*.dockerbuild，
-      # 上面已经关掉了上传，这里再兜一层）。开头的 ! 是取反：不匹配花括号里任何一个的才下载
+      # 下载三个个人版客户端的安装包。
       - uses: actions/download-artifact@v8
         with:
           path: dist
-          pattern: "!{docker-digest-*,*.dockerbuild}"
-          merge-multiple: true
-
-      - uses: actions/download-artifact@v8
-        with:
-          path: digests
-          pattern: docker-digest-*
           merge-multiple: true
 
       - name: Sign desktop and Android update manifest
@@ -703,79 +682,16 @@ jobs:
 
           | Platform | File |
           |---|---|
-          | Windows 10 / 11 (x64) | $(link "Airhand_${v}_windows-x64-setup.exe") |
-          | macOS 13+ (Apple silicon) | $(link "Airhand_${v}_macos-arm64.dmg") |
-          | macOS 13+ (Intel) | $(link "Airhand_${v}_macos-x64.dmg") |
-          | Linux x64 (Debian 12+ / Ubuntu 24.04+) | $(link "Airhand_${v}_linux-x64.deb") |
-          | Linux arm64 (Debian 12+ / Ubuntu 24.04+) | $(link "Airhand_${v}_linux-arm64.deb") |
-          | Android 7+ (phones, tablets, Android TV / Google TV) | $(link "Airhand_${v}_android.apk") |
-          | iOS / iPadOS 17+ (unsigned) | $(link "Airhand_${v}_ios-unsigned.ipa") |
-          | Relay server, Linux x64 | $(link "airhand-server_${v}_linux-x64.tar.gz") |
-          | Relay server, Linux arm64 | $(link "airhand-server_${v}_linux-arm64.tar.gz") |
-          | Relay server, Windows x64 | $(link "airhand-server_${v}_windows-x64.zip") |
+          | Windows 11 (x64) | $(link "Airhand_${v}_windows-x64-setup.exe") |
+          | macOS 13+ (Apple silicon, including M4) | $(link "Airhand_${v}_macos-arm64.dmg") |
+          | Android 7+ (arm64-v8a) | $(link "Airhand_${v}_android.apk") |
 
           - **macOS**: self-signed, not notarized, so macOS refuses to open it ("damaged" / "can't be verified"). After dragging Airhand into Applications, run this once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`
-          - **Android TV / Google TV**: the same APK; sideload it (e.g. \`adb install\`) and it shows up in the TV's launcher. View only, operated entirely with the remote
-          - **Linux**: \`sudo apt install ./Airhand_${v}_linux-x64.deb\` (pulls in the tray, audio and GStreamer dependencies)
-          - **iOS**: the IPA has no real signature; re-sign it (Sideloadly, AltStore or your own certificate) before installing
-          - **Relay server**: keeps its certificate and database in \`data/\` next to the program; see [Deployment](https://github.com/$GH_REPO/blob/$TAG/docs/deploy.md#relay-server). The Linux builds need glibc 2.31+
+          - **Android**: arm64-v8a phones, tablets and Android TV / Google TV; sideload the APK (e.g. \`adb install\`). View only, operated entirely with the remote
           - Checksums: $(link SHA256SUMS.txt)
-
-          ## Docker images
-
-          linux/amd64 and linux/arm64. Stable releases also update the \`latest\` tag.
-
-          | | Image |
-          |---|---|
-          | Relay server | \`$REGISTRY/airhand-server:$v\` |
-          | Web console | \`$REGISTRY/airhand-web:$v\` |
-
-          The repository's \`docker-compose.yml\` and \`web/docker-compose.yml\` use these images: upgrade with \`docker compose pull && docker compose up -d\` (back up the relay's \`data/\` first). See [Deployment → Images and upgrades](https://github.com/$GH_REPO/blob/$TAG/docs/deploy.md#images-and-upgrades).
 
           EOF
           cat notes.md
-
-      - uses: docker/setup-buildx-action@v4
-
-      - uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-
-      # 把各平台按摘要推送的镜像合成一个多平台镜像、打上标签。在公开 Release 之前做：订阅者收到通知时镜像已经拉得到。
-      # 多平台镜像的说明和仓库链接要写在 index 的 annotation 里，GHCR 的包页面才显示
-      - name: Tag Docker images
-        run: |
-          base="${VERSION%%-*}" # 0.4.0-rc.1 → 0.4.0
-          for image in server web; do
-            repo="$REGISTRY/airhand-$image"
-            sources=()
-            for f in digests/"$image"-*; do
-              [ -f "$f" ] && sources+=("$repo@$(cat "$f")")
-            done
-            if [ "${#sources[@]}" -ne 2 ]; then
-              echo "::error::Expected 2 platform digests for airhand-$image, found ${#sources[@]}"
-              exit 1
-            fi
-            tags=(-t "$repo:$VERSION")
-            if [ "$PRERELEASE" = false ]; then
-              tags+=(-t "$repo:${base%.*}" -t "$repo:latest")
-            fi
-            case "$image" in
-              server) desc="Airhand relay server" ;;
-              web) desc="Airhand web console: the controller in a container, used from a browser" ;;
-            esac
-            docker buildx imagetools create "${tags[@]}" \
-              --annotation "index:org.opencontainers.image.title=airhand-$image" \
-              --annotation "index:org.opencontainers.image.description=$desc" \
-              --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GH_REPO" \
-              --annotation "index:org.opencontainers.image.version=$VERSION" \
-              --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
-              --annotation "index:org.opencontainers.image.licenses=MIT" \
-              "${sources[@]}"
-            docker buildx imagetools inspect "$repo:$VERSION"
-          done
 
       # 先建草稿、传完文件再公开，订阅者不会看到缺文件的 Release；重新运行时覆盖已有的文件
       - name: Publish
