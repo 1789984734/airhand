@@ -89,7 +89,7 @@ internal class SessionConnection(
                 return handle to null
             }
             val reason = (server as? ServerState.Disconnected)?.reason
-            if (handle == 0L || reason?.kind in setOf("incompatible", "certMismatch", "failed")) {
+            if (handle == 0L || reason?.kind in setOf("incompatible", "certMismatch", "relayUnauthorized", "failed")) {
                 return 0L to (reason ?: Problem("notConnected"))
             }
             if (keepWaiting) changed.await()

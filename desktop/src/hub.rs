@@ -1218,6 +1218,7 @@ mod tests {
                         name: "Work".into(),
                         server: d.server.clone(),
                         fingerprint: String::new(),
+                        relay_token: String::new(),
                     }),
                 )
                 .unwrap();

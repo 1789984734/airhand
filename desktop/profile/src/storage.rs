@@ -137,7 +137,8 @@ impl State {
         let mut seen = HashSet::new();
         for r in &self.relays {
             ensure!(
-                Relay::new(&r.name, &r.server, &r.fingerprint)? == *r,
+                Relay::new(&r.name, &r.server, &r.fingerprint)?.with_relay_token(&r.relay_token)?
+                    == *r,
                 "invalid saved relay"
             );
             ensure!(seen.insert(&r.server), "duplicate relay");

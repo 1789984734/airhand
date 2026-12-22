@@ -23,20 +23,34 @@ pub(super) struct Update {
 /// The launch override (if any) supplies its own pin, even for a saved address.
 fn links<T>(
     profile: &Profile,
-    previous: &mut HashMap<(String, String), Arc<T>>,
+    previous: &mut HashMap<(String, String, String), Arc<T>>,
     start: impl Fn(&Profile, &str) -> Result<Arc<T>>,
 ) -> Started<T> {
-    let quick = (!profile.server.is_empty()).then_some((&profile.server, &profile.fingerprint));
+    let token_for = |server: &str| {
+        profile
+            .relays
+            .iter()
+            .find(|r| r.server == server)
+            .map(|r| r.relay_token.clone())
+            .unwrap_or_default()
+    };
+    let quick = (!profile.server.is_empty()).then(|| {
+        (
+            &profile.server,
+            &profile.fingerprint,
+            token_for(&profile.server),
+        )
+    });
     let saved = profile.relays.iter().filter(|relay| {
         relay.server != profile.server && profile.devices.iter().any(|d| d.server == relay.server)
     });
     let mut keep = HashMap::new();
     let mut links = Vec::new();
-    for (server, pin) in quick
+    for (server, pin, token) in quick
         .into_iter()
-        .chain(saved.map(|r| (&r.server, &r.fingerprint)))
+        .chain(saved.map(|r| (&r.server, &r.fingerprint, r.relay_token.clone())))
     {
-        let key = (server.clone(), pin.clone());
+        let key = (server.clone(), pin.clone(), token);
         let link = previous
             .remove(&key)
             .map_or_else(|| start(profile, server), Ok);
@@ -194,6 +208,29 @@ mod tests {
         assert!(links(&profile, &mut cache, |_, _| panic!("no configured relays")).is_empty());
         assert!(cache.is_empty());
         assert_eq!(session.as_str(), "a:1");
+    }
+
+    #[test]
+    fn changing_only_a_relay_token_replaces_its_link() {
+        let root = tempfile::tempdir().unwrap();
+        let mut profile = Profile::isolated(root.path().join("profile"), "relay:1").unwrap();
+        let mut cache = HashMap::new();
+        let start = |_: &Profile, server: &str| Ok(Arc::new(server.to_owned()));
+        let first = links(&profile, &mut cache, start);
+        let before = first[0].1.as_ref().unwrap().clone();
+
+        let original = profile.relays[0].clone();
+        let updated = original
+            .clone()
+            .with_relay_token("new-secret")
+            .unwrap();
+        profile.edit_relay(Some(&original), Some(updated)).unwrap();
+        let second = links(&profile, &mut cache, start);
+        assert!(!Arc::ptr_eq(second[0].1.as_ref().unwrap(), &before));
+
+        profile.set_server("relay:1", "").unwrap();
+        let third = links(&profile, &mut cache, start);
+        assert!(Arc::ptr_eq(second[0].1.as_ref().unwrap(), third[0].1.as_ref().unwrap()));
     }
 
     #[tokio::test]

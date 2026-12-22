@@ -31,6 +31,7 @@ docker compose logs airhand | grep fingerprint
 | `AIRHAND_RELAY_DATA_DIR` | 程序旁的 `data/` | 独立部署时可指定绝对路径。Docker 镜像已设为 `/data` |
 | `AIRHAND_CERT` / `AIRHAND_KEY` | 中转数据目录里的 `cert.pem` / `key.pem` | TLS 证书和私钥，两者都不存在时自动生成 |
 | `AIRHAND_CERT_NAMES` | `airhand,localhost` | 自动生成证书时写入的 SAN |
+| `AIRHAND_RELAY_TOKEN` | 空 | 可选的中继准入密钥。留空保持开放；设置后，被控端、控制端和地址观察连接都必须在注册、订阅、观察或会话转发前提供完全一致的密钥 |
 | `AIRHAND_DB` | 中转数据目录里的 `airhand.db`，不随 `AIRHAND_CERT` 改变 | 保存固定和已作废控制码的 SQLite 数据库。丢失后，控制码可能被分给别的被控端。数据库打不开或版本不支持时，服务器拒绝启动 |
 | `AIRHAND_MAX_SESSIONS` | `4` | 每台被控端同时允许的控制端数量 |
 | `AIRHAND_MAX_CONNS_PER_IP` | `128` | 同一个 IPv4 地址 / IPv6 的 /64 同时最多几条连接（网页控制台每个标签页一条；很多被控端共用一个出口 IP 时调大） |
@@ -38,6 +39,28 @@ docker compose logs airhand | grep fingerprint
 | `AIRHAND_CONNECTS_PER_MINUTE` | `6` | 同一个 IPv4 地址 / IPv6 的 /64 一分钟内最多向同一台被控端发起几次连接（不低于 `AIRHAND_MAX_SESSIONS`；很多控制端共用一个出口 IP 连同一台被控端时调大） |
 | `AIRHAND_MAX_FILE_SIZE` | `50MiB` | 剪贴板传文件时，一次粘贴经中转最多传多少（可以写 `512KiB`、`2GiB` 或字节数；`0`：中转不传文件；`unlimited`：不限）。两端直连通着时不经中转，不受它限制。服务器只看得到密文，按单条流兜底，这是资源上的限制，不是安全边界 |
 | `RUST_LOG` | `info` | 日志级别 |
+
+### 可选的中继准入密钥
+
+`AIRHAND_RELAY_TOKEN` 用于只允许持有共享密钥的客户端使用私有中转。证书指纹仍负责让客户端确认服务器身份，准入密钥负责让服务器确认客户端是否获准接入；它不能代替被控端配对和端到端加密。
+
+更新后的桌面端和 Android 在各自的中继设置里填写密钥（桌面端在**设置 → 连接与服务器**的控制器服务器编辑页或共享列表的**准入密钥**按钮，Android 在中继/服务器设置中），每台中继分别保存。网页控制台服务从环境变量 `AIRHAND_RELAY_TOKEN` 读取密钥（见 `web/docker-compose.yml` 和 `web/.env.example`）。开放服务器会忽略客户端携带的密钥（包括客户端提前配置好的密钥）；启用鉴权的服务器会在处理任何客户端业务前拒绝缺失或错误的密钥。不能提供这个密钥的客户端——包括未升级的旧客户端——无法连接启用鉴权的服务器。
+
+分两阶段启用：
+
+1. 升级服务器、安装新版客户端期间，先把 `AIRHAND_RELAY_TOKEN` 留空。在每台客户端的中继设置里填入同一个新密钥并保存（例如文档示例中的占位值 `your-relay-token` 仅作演示，实际使用应填足够长的随机密钥）。开放服务器的兼容性让你可以先分发、核对配置而不让设备掉线。
+2. 用密码管理器或 `openssl rand -base64 48` 生成足够长的随机密钥。确认所有客户端都已配置后，把密钥写进 `docker-compose.yml` 旁边的私有 `.env`（仓库已忽略该文件；不要把真实密钥写进 Compose 或提交到仓库），再重启：
+
+   ```bash
+   umask 077
+   printf 'AIRHAND_RELAY_TOKEN=%s\n' "$(openssl rand -base64 48)" >> .env
+   chmod 600 .env
+   docker compose up -d
+   ```
+
+   不要打印、提交或公开密钥。服务器日志只记录是否启用了鉴权，不会输出密钥本身。确认已配置的客户端重新上线，并验证未配置密钥的测试客户端会被拒绝。
+
+需要恢复开放时，从 `.env` 删除 `AIRHAND_RELAY_TOKEN`（或设为空），再执行 `docker compose up -d`。启用、关闭或更换准入密钥都不需要更换中转证书。
 
 镜像（`ghcr.io/sqlpxc/airhand-server`）基于 distroless，在容器里以 root 运行。在 Linux 宿主机上使用 rootful Docker 时，挂载目录里生成的文件通常属于 root。备份或切换服务账户时请检查所有权。
 
@@ -75,6 +98,7 @@ docker compose up -d
 | `AIRHAND_SERVER` | Compose 必填，直接运行时为 `127.0.0.1:4433` | 中转服务器地址 `host:port` |
 | `AIRHAND_WEB_DATA_DIR` | 程序旁的 `data/` | 独立部署时可指定绝对路径。Docker 镜像已设为 `/data` |
 | `AIRHAND_SERVER_FP` | 空 | 固定已核实的中转证书指纹。留空则首次连接时记住证书，以后证书变化时拒绝连接 |
+| `AIRHAND_RELAY_TOKEN` | 空 | 可选的中继准入密钥，与中转服务器的 `AIRHAND_RELAY_TOKEN` 一致；开放服务器留空 |
 | `AIRHAND_SERVER_TRUST` | 网页控制台数据目录里的 `server-trust.txt` | 首次连接的信任记录。更改信任前请独立核实新证书 |
 | `AIRHAND_NAME` | `Airhand Web` | 被控端托盘里“谁在控制”显示的名称 |
 | `AIRHAND_WEB_IDENTITY` | 网页控制台数据目录里的 `controller-key.txt` | 所有标签页共用的控制端私钥，丢失后需重新配对。端到端加密的终点是网页控制台，它所在的机器看得到画面（见[安全](security.zh-CN.md#端到端加密)） |

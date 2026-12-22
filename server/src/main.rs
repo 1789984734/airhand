@@ -7,6 +7,7 @@
 //! * `AIRHAND_KEY`           私钥路径，默认数据目录里的 `key.pem`（两者都不存在时自动生成）
 //! * `AIRHAND_DB`            SQLite 数据库（固定控制码的绑定表、作废了的控制码，见 [`codes`]），默认数据目录里的 `airhand.db`，不跟随证书路径
 //! * `AIRHAND_CERT_NAMES`    自动生成证书时的 SAN，逗号分隔，默认 `airhand,localhost`
+//! * `AIRHAND_RELAY_TOKEN`   可选的中继准入密钥；设置后，被控端、控制端和地址观察连接都必须提供正确密钥
 //! * `AIRHAND_MAX_SESSIONS`  每台被控端最多同时被几个控制端连接，默认 4
 //! * `AIRHAND_MAX_CONNS_PER_IP` 同一个来源（IPv4 地址 / IPv6 的 /64）最多同时有几条连接，默认 128
 //!   （网页控制台每个标签页一条；公司出口 IP 后面可能有很多台被控端）
@@ -270,6 +271,13 @@ async fn main() -> Result<()> {
     }
 
     prepare_database(&db_path)?;
+    let relay_token = std::env::var("AIRHAND_RELAY_TOKEN")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    if relay_token.is_some() {
+        info!("relay access token required for all client roles");
+    }
     let broker = broker::Broker::new(broker::Config {
         max_sessions_per_host: max_sessions,
         db: Some(db_path),
@@ -277,6 +285,7 @@ async fn main() -> Result<()> {
         new_codes_per_ip,
         connects_per_minute,
         file_limit,
+        relay_token,
     })?;
     tokio::spawn(broker.clone().janitor());
     {

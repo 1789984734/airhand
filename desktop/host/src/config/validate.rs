@@ -105,6 +105,11 @@ pub(super) fn check_fields(doc: &DocumentMut) -> Result<()> {
             "invalid relay trust fields"
         );
         trust::tofu(table)?;
+        if let Some(item) = table.get("relay_token") {
+            let text = item.as_str().context("invalid relays.relay_token")?;
+            airhand_link::net::normalize_relay_token(text)
+                .map_err(|_| anyhow::anyhow!("invalid relays.relay_token"))?;
+        }
         check_records(table)?;
     }
     Ok(())

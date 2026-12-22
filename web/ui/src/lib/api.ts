@@ -105,6 +105,7 @@ type ProblemDetail =
   | { kind: "serverUnreachable"; detail: string }
   | { kind: "certMismatch" }
   | { kind: "incompatible"; server: number; client: number }
+  | { kind: "relayUnauthorized" }
   | { kind: "serverLost"; detail: string }
   // 连接被控端
   | { kind: "notConnected" }

@@ -50,6 +50,10 @@ pub fn problem_message(problem: &Problem) -> String {
             tr("无法连接中转服务器，请检查地址与网络。", "Cannot reach the relay. Check its address and your network.")
         }
         CertMismatch => tr("证书与已保存的指纹不一致，已停止连接。", "Connection blocked: the certificate does not match the saved fingerprint."),
+        RelayUnauthorized => tr(
+            "中转服务器拒绝了准入密钥。请在服务器设置中填写正确的准入密钥（或留空连接开放服务器）。",
+            "The relay rejected the access token. Set the correct access token in relay settings (or leave it blank for an open relay).",
+        ),
         Incompatible { .. } | PeerIncompatible { .. } => {
             tr("协议版本不兼容，请更新客户端和中转服务器。", "Incompatible protocol. Update the client and relay.")
         }

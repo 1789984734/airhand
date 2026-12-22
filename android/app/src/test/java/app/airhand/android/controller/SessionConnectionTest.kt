@@ -149,6 +149,17 @@ class SessionConnectionTest {
     }
 
     @Test
+    fun relayUnauthorizedFailsImmediatelyWithoutCallingTheHost() {
+        var calls = 0
+        val phases = mutableListOf<Phase>()
+        val connection = SessionConnection(code) { _, _ -> calls++; JSONObject() }
+        connection.relay(1, ServerState.Disconnected(Problem("relayUnauthorized")))
+        connection.run(null, { phases += it }, { _, _, _ -> JSONObject() }) { _, _ -> error("unexpected session") }
+        assertEquals(listOf(Phase.Failed(Problem("relayUnauthorized"))), phases)
+        assertEquals(0, calls)
+    }
+
+    @Test
     fun cancellationInterruptsBackoff() {
         val phases = LinkedBlockingQueue<Phase>()
         val connection = SessionConnection(code) { _, _ ->

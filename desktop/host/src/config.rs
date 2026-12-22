@@ -46,8 +46,8 @@ pub(crate) use credentials::{HostSecurity, SavedHosts, SavedRelay, save_code, sa
 use credentials::{Paired, PairingState};
 pub(crate) use lan::apply_lan_change;
 pub use lan::{LanChange, LanSettings};
-pub(crate) use relays::apply_relay_change;
-pub use relays::{HostRelay, RelayChange, ServerChoice};
+pub(crate) use relays::{apply_relay_change, set_relay_token};
+pub use relays::{HostRelay, RelayChange, RelayTokenEdit, ServerChoice};
 pub(crate) use trust::relay_link;
 
 #[cfg(target_os = "linux")]

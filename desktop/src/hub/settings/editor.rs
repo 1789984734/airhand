@@ -8,6 +8,26 @@ pub(super) struct Editor {
     name: Entity<InputState>,
     address: Entity<InputState>,
     pin: Entity<InputState>,
+    relay_token: Entity<InputState>,
+}
+
+pub(super) struct HostTokenEditor {
+    pub server: String,
+    pub input: Entity<InputState>,
+}
+
+fn secret_field(
+    placeholder: &'static str,
+    value: String,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<InputState> {
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(placeholder)
+            .default_value(value)
+            .masked(true)
+    })
 }
 
 impl Editor {
@@ -16,7 +36,8 @@ impl Editor {
             &self.name.read(cx).value(),
             &self.address.read(cx).value(),
             &self.pin.read(cx).value(),
-        )
+        )?
+        .with_relay_token(&self.relay_token.read(cx).value())
     }
 
     fn remembered_pin(&self, cx: &App) -> Option<&str> {
@@ -129,7 +150,16 @@ impl Hub {
         let name = field("", name, w, cx);
         let address = field("relay.example.com:4433", address, w, cx);
         let pin = field("SHA-256", pin, w, cx);
-        for input in [&name, &address, &pin] {
+        let relay_token = secret_field(
+            tr("可选 · 私有中继准入密钥", "Optional relay access token"),
+            original
+                .as_ref()
+                .map(|r| r.relay_token.clone())
+                .unwrap_or_default(),
+            w,
+            cx,
+        );
+        for input in [&name, &address, &pin, &relay_token] {
             cx.subscribe_in(input, w, |this, _, event: &InputEvent, w, cx| match event {
                 InputEvent::Change => {
                     this.notice = None;
@@ -147,6 +177,7 @@ impl Hub {
             name,
             address,
             pin,
+            relay_token,
         });
         self.notice = None;
         cx.notify();
@@ -189,8 +220,8 @@ impl Hub {
                     self.notice = Some(format!(
                         "{} {e:#}",
                         tr(
-                            "请检查名称、地址和证书指纹：",
-                            "Check the name, address and certificate fingerprint:"
+                            "请检查名称、地址、证书指纹和准入密钥：",
+                            "Check the name, address, certificate fingerprint and access token:"
                         )
                     ));
                     cx.notify();
@@ -245,6 +276,135 @@ impl Hub {
             w,
             cx,
         );
+    }
+
+    pub(super) fn show_host_token(&mut self, server: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.busy()
+            || self
+                .checked_host(
+                    |_, hosts| hosts.iter().any(|h| h.relay.choice.server == server),
+                    cx,
+                )
+                .is_none()
+        {
+            return;
+        }
+        let input = secret_field(
+            tr("留空保存将清除密钥", "Leave empty and save to clear"),
+            String::new(),
+            w,
+            cx,
+        );
+        cx.subscribe_in(&input, w, |this, _, event: &InputEvent, w, cx| match event {
+            InputEvent::Change => {
+                this.notice = None;
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => this.save_host_token(w, cx),
+            _ => {}
+        })
+        .detach();
+        cx.focus_view(&input, w);
+        self.settings.editor = None;
+        self.settings.host_token = Some(HostTokenEditor {
+            server: server.to_owned(),
+            input,
+        });
+        self.notice = None;
+        cx.notify();
+    }
+
+    fn save_host_token(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.busy() {
+            return;
+        }
+        let Some(editor) = &self.settings.host_token else {
+            return;
+        };
+        let server = editor.server.clone();
+        let token = editor.input.read(cx).value().to_string();
+        let edit = match RelayTokenEdit::new(&server, &token) {
+            Ok(edit) => edit,
+            Err(_) => {
+                self.notice = Some(
+                    tr(
+                        "准入密钥最多 512 字节且不能包含控制字符。",
+                        "The access token must be at most 512 bytes and contain no control characters.",
+                    )
+                    .into(),
+                );
+                cx.notify();
+                return;
+            }
+        };
+        let server_check = edit.server.clone();
+        let Some(shell) = self.checked_host(
+            move |_, hosts| hosts.iter().any(|h| h.relay.choice.server == server_check),
+            cx,
+        ) else {
+            return;
+        };
+        self.settings.applying = true;
+        cx.spawn_in(w, async move |this, cx| {
+            let result = shell.set_relay_token(edit).await;
+            let _ = this.update_in(cx, |hub, _, cx| {
+                hub.settings.applying = false;
+                match result {
+                    Ok(()) => {
+                        hub.settings.host_token = None;
+                        hub.notice = Some(
+                            tr("已更新被控端准入密钥。", "Host relay access token updated.").into(),
+                        );
+                    }
+                    Err(e) => {
+                        hub.notice = Some(format!(
+                            "{} {e:#}",
+                            tr(
+                                "未能保存被控端准入密钥：",
+                                "Could not save the host relay access token:"
+                            )
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn host_token_form(&self, editor: &HostTokenEditor, cx: &mut Context<Self>) -> Div {
+        let busy = self.settings.busy();
+        section("server", tr("被控端准入密钥", "Host relay access token"))
+            .child(note(editor.server.clone()))
+            .child(note(tr(
+                "用于本机作为被控端在该服务器上注册（对应服务端 AIRHAND_RELAY_TOKEN），与控制端准入密钥相互独立，保存在本机 config.toml。为安全起见不回显已保存的密钥：输入新密钥并保存即替换，留空并保存将清除密钥（用于开放服务器）。",
+                "Used when this machine registers as a host on this relay (the server's AIRHAND_RELAY_TOKEN). Independent of the controller token and stored in this machine's config.toml. Saved tokens are never shown: enter a new token and save to replace, or leave empty and save to clear (for an open relay).",
+            )))
+            .child(Input::new(&editor.input).mask_toggle().disabled(busy))
+            .child(
+                row()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel-host-token")
+                            .disabled(busy)
+                            .label(tr("取消", "Cancel"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings.host_token = None;
+                                this.notice = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("save-host-token")
+                            .primary()
+                            .disabled(busy)
+                            .loading(busy)
+                            .label(tr("保存", "Save"))
+                            .on_click(cx.listener(|this, _, w, cx| this.save_host_token(w, cx))),
+                    ),
+            )
     }
 
     fn store_relay(
@@ -335,6 +495,15 @@ impl Hub {
             .child(note(tr(
                 "请向管理员核实 SHA-256 指纹。留空时会记住首次连接的证书，清空指纹不会删除已记住的证书。",
                 "Verify the SHA-256 fingerprint with the administrator. Leave it blank to remember the first certificate. Clearing a pin does not erase trust history.",
+            )))
+            .child(note(tr(
+                "准入密钥（可选 · 私有中继）",
+                "Access token (optional · private relay)",
+            )))
+            .child(Input::new(&editor.relay_token).mask_toggle().disabled(busy))
+            .child(note(tr(
+                "对应服务端的 AIRHAND_RELAY_TOKEN。开放服务器留空；密钥只保存在本机私有配置中。",
+                "Matches the server's AIRHAND_RELAY_TOKEN. Leave blank for an open relay; stored only in this device's private profile.",
             )));
         if let Some(fp) = editor.remembered_pin(cx) {
             form = form.child(

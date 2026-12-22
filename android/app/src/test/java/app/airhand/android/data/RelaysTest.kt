@@ -157,6 +157,34 @@ class RelaysTest {
         assertEquals(desk.id, deviceKey("HOME.:04433", desk.code))
     }
 
+    @Test fun relayTokensAreScopedByAddressAndSurviveRenames() {
+        val primary = Settings(relays = listOf(Relay(home))).withRelay(home, home, "", relayToken = " home-token ")
+        assertEquals("home-token", primary.relay(home)!!.relayToken)
+        val added = primary.withRelay(null, work, "", relayToken = " work-token ")
+        assertEquals("work-token", added.selectedRelay.relayToken)
+        assertEquals("home-token", added.relay(home)!!.relayToken)
+        val renamed = added.withRelay(work, work, "", "Office")
+        assertEquals("work-token", renamed.selectedRelay.relayToken)
+        assertFalse(added.selectedRelay.needsRestart(renamed.selectedRelay))
+        val changed = renamed.withRelay(work, work, "", "Office", relayToken = "new-token")
+        assertTrue(renamed.selectedRelay.needsRestart(changed.selectedRelay))
+        val other = changed.withRelay(home, home, "", relayToken = "other-home-token")
+        val restored = Settings.parse(other.toJson())
+        assertEquals("new-token", restored.relay(work)!!.relayToken)
+        assertEquals("other-home-token", restored.relay(home)!!.relayToken)
+        assertFalse(restored.toString().contains("other-home-token"))
+        assertFalse(restored.toString().contains("new-token"))
+        assertTrue(restored.toString().contains("<redacted>"))
+        assertEquals(changed, changed.withRelay(work, work, "", "Office", relayToken = "bad\ntoken"))
+        assertEquals(changed, changed.withRelay(work, work, "", "Office", relayToken = "密".repeat(200)))
+        assertEquals("", changed.withRelay(work, work, "", "Office", relayToken = "").selectedRelay.relayToken)
+        assertEquals("", added.withRelay(work, "other:4433", "").selectedRelay.relayToken)
+
+        val legacy = Settings.parse(JSONObject().put("relays", JSONArray()
+            .put(JSONObject().put("server", work).put("fingerprint", ""))))
+        assertEquals("", legacy.selectedRelay.relayToken)
+    }
+
     @Test fun sameCodesNeverShareCredentialsOrPreferences() {
         val code = "123456"
         val desk = SavedDevice(code, home, alias = "Desk", hostKey = "key1", resume = "token1")

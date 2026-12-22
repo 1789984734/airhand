@@ -71,6 +71,24 @@ class HostRelaysTest {
         assertNull(HostRelays(noTrust).statuses.getValue(home).code)
     }
 
+    @Test fun relayAccessTokensAreScopedToSharedRelaysAndNeverOnLan() {
+        val withTokens = settings
+            .withRelay(home, home, "", relayToken = " home-secret ")
+            .copy(lanEnabled = true, lanPort = 4434)
+        val plan = HostRelays(withTokens)
+        val configs = (0 until plan.configs.length()).map { plan.configs.getJSONObject(it) }
+        val homeCfg = configs.first { it.getString("server") == home }
+        val officeCfg = configs.first { it.getString("server") == office }
+        assertEquals("home-secret", homeCfg.getString("relayToken"))
+        assertEquals("", officeCfg.getString("relayToken"))
+        assertFalse(configs.first { it.getString("server") == "lan" }.has("relayToken"))
+        val changedToken = withTokens.withRelay(home, home, "", relayToken = "next-secret")
+        assertNotEquals(
+            plan.statuses.getValue(home).token,
+            HostRelays(changedToken, withTokens, plan.statuses).statuses.getValue(home).token,
+        )
+    }
+
     @Test fun liveReconciliationPreservesUnaffectedRegistrationsAndRotatesReplacedTokens() {
         val started = HostRelays(settings)
         val live = started.statuses.mapValues { it.value.copy(server = ServerState.Connected).withViewers(viewers) }

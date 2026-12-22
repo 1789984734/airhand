@@ -135,6 +135,9 @@ pub enum ToAgent {
         check: bool,
         proxy: Option<String>,
     },
+    SetRelayToken {
+        edit: crate::config::RelayTokenEdit,
+    },
 }
 
 async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Result<()> {
@@ -424,6 +427,9 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
                 Err(e) => warn!("can't save the update settings: {e}"),
             }
         }
+        ToAgent::SetRelayToken { edit } => {
+            return Some(apply_change(cmds, |tx| Command::SetRelayToken(edit, tx)).await);
+        }
         ToAgent::SetAutostart { on } => {
             let r = tokio::task::spawn_blocking(move || {
                 crate::config::save_autostart(on)?;
@@ -499,6 +505,10 @@ impl AgentLink {
 
     pub async fn set_lan_firewall(&self, change: super::firewall::Change) -> Result<()> {
         self.apply(ToAgent::SetLanFirewall { change }).await
+    }
+
+    pub async fn set_relay_token(&self, edit: crate::config::RelayTokenEdit) -> Result<()> {
+        self.apply(ToAgent::SetRelayToken { edit }).await
     }
 
     async fn apply(&self, message: ToAgent) -> Result<()> {
@@ -709,6 +719,29 @@ mod tests {
             choice: crate::config::ServerChoice::new(server, "").unwrap(),
             enabled: true,
         })
+    }
+
+    #[test]
+    fn relay_token_pipe_messages_roundtrip_and_redact_debug() {
+        let edit = crate::config::RelayTokenEdit::new("home:4433", "top-secret-token").unwrap();
+        let msg = ToAgent::SetRelayToken { edit };
+        let value = serde_json::to_value(&msg).unwrap();
+        assert_eq!(value["type"], "setRelayToken");
+        assert_eq!(value["edit"]["relayToken"], "top-secret-token");
+        assert!(!format!("{msg:?}").contains("top-secret-token"));
+        assert!(format!("{msg:?}").contains("<redacted>"));
+        let line = serde_json::to_string(&msg).unwrap();
+        assert_eq!(
+            serde_json::to_value(serde_json::from_str::<ToAgent>(&line).unwrap()).unwrap(),
+            value
+        );
+        assert!(
+            serde_json::from_value::<ToAgent>(json!({
+                "type": "setRelayToken",
+                "edit": { "server": "home:4433", "relayToken": "x", "extra": 1 }
+            }))
+            .is_err()
+        );
     }
 
     #[test]
