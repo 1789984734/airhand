@@ -8,7 +8,7 @@
 - 本机工作区：`/Volumes/Dev/Projects/airhand`
 - `origin`：`https://github.com/1789984734/airhand.git`
 - `upstream`：`https://github.com/sqlpxc/airhand.git`
-- `main` 只跟踪上游；所有个人修改只在 `personal` 分支进行。
+- `main` 只跟踪上游；所有个人修改只在 `personal` 分支进行，fork 的默认分支固定为 `personal`，让 GitHub 登记个人工作流。
 - 当前个人基线是上游稳定标签 `v0.5.7`（提交 `e068227`）。
 - 个人补丁保持线性历史，按“剪贴板默认行为、macOS 防窥本机输入、签名发布、维护文档”等独立主题分别提交。
 
