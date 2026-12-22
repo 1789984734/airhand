@@ -257,9 +257,9 @@ macOS 的 App 没有卸载程序，拖进废纸篓只删掉了程序本身。除
 | 登录时自动启动 | “系统设置 → 通用 → 登录项”（有的系统版本叫“登录项与扩展”）里“登录时打开”和“后台 App 活动”两处 | 要由 Airhand 自己注销：先删掉 App 的话，两处都会留下一个失效的 Airhand |
 | 权限记录 | “系统设置 → 隐私与安全性”里的“屏幕与系统录音”“辅助功能”等 | 要在 App 还在的时候清除，App 删掉之后系统就找不到它了 |
 | 被控端配置 | `~/Library/Application Support/Airhand/host/` | 保存这台 Mac 的控制码和被控端身份。控制端和偏好另存 |
-| 系统缓存 | 系统缓存和临时目录（`getconf DARWIN_USER_CACHE_DIR`、`DARWIN_USER_TEMP_DIR`）里的 `app.airhand.desktop` 相关项 | 系统可能保留受保护的缓存目录。应用自己的缓存位于 `~/Library/Caches/Airhand/` |
+| 系统缓存 | 系统缓存和临时目录（`getconf DARWIN_USER_CACHE_DIR`、`DARWIN_USER_TEMP_DIR`）里的 `app.airhand.client` 相关项 | 系统可能保留受保护的缓存目录。应用自己的缓存位于 `~/Library/Caches/Airhand/` |
 | 崩溃报告 | `~/Library/Logs/DiagnosticReports/airhand-*.ips`、`~/Library/Application Support/CrashReporter/airhand_*.plist` | 只有 Airhand 崩溃过才有 |
-| 菜单栏图标的设置 | `~/Library/Preferences/app.airhand.desktop.plist` | macOS 在这里记录图标的位置和显示状态。隐藏过图标的话，重装后可能仍是隐藏状态 |
+| 菜单栏图标的设置 | `~/Library/Preferences/app.airhand.client.plist` | macOS 在这里记录图标的位置和显示状态。隐藏过图标的话，重装后可能仍是隐藏状态 |
 
 **用菜单卸载**：选**卸载 Airhand…**。准备重装可选**卸载并保留配对**，原来配对过的设备在重装后仍可连接；否则选**卸载并删除本机配置**。两者都保留个人设备列表和偏好。确认卸载结果后再清空废纸篓。
 
@@ -269,7 +269,7 @@ macOS 的 App 没有卸载程序，拖进废纸篓只删掉了程序本身。除
 2. 打开“终端”，清除权限记录（只影响 Airhand）：
 
    ```bash
-   tccutil reset All app.airhand.desktop
+   tccutil reset All app.airhand.client
    ```
 
    如果提示 `No such bundle identifier`，请检查当前版本是否仍已安装。见下面的“已经直接删掉了 App”。
@@ -287,9 +287,9 @@ macOS 的 App 没有卸载程序，拖进废纸篓只删掉了程序本身。除
 **检查**：核对以下路径，并检查系统设置里的登录项和隐私与安全性。系统可能保留受保护的缓存，`app.airhand.awdl` 可能要重新启动才消失。
 
 ```bash
-ls -d ~/Library/Application\ Support/Airhand/host ~/Library/Preferences/app.airhand.desktop.plist /Applications/Airhand.app ~/Applications/Airhand.app 2>/dev/null
+ls -d ~/Library/Application\ Support/Airhand/host ~/Library/Preferences/app.airhand.client.plist /Applications/Airhand.app ~/Applications/Airhand.app 2>/dev/null
 ls -d /Library/PrivilegedHelperTools/app.airhand.awdl /Library/LaunchDaemons/app.airhand.awdl.plist 2>/dev/null
-find "$(getconf DARWIN_USER_CACHE_DIR)" "$(getconf DARWIN_USER_TEMP_DIR)" -maxdepth 1 -name '*app.airhand.desktop' 2>/dev/null
+find "$(getconf DARWIN_USER_CACHE_DIR)" "$(getconf DARWIN_USER_TEMP_DIR)" -maxdepth 1 -name '*app.airhand.client' 2>/dev/null
 find ~/Library/Logs/DiagnosticReports ~/Library/Application\ Support/CrashReporter -maxdepth 1 -name 'airhand[-_]*' 2>/dev/null
 ```
 

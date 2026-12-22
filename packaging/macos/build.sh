@@ -46,7 +46,8 @@ plutil -insert CFBundleShortVersionString -string "$base" "$plist"
 plutil -insert CFBundleVersion -string "$build" "$plist"
 plutil -insert AirhandVersion -string "$version" "$plist"
 plutil -lint "$plist" packaging/macos/Entitlements.plist
-codesign --force --sign - --options runtime --entitlements packaging/macos/Entitlements.plist "$app"
+sign_identity="${AIRHAND_MACOS_SIGNING_IDENTITY:-Airhand Personal Code Signing}"
+codesign --force --sign "$sign_identity" --options runtime --entitlements packaging/macos/Entitlements.plist "$app"
 codesign --verify --strict --verbose=2 "$app"
 
 ln -s /Applications "$stage/volume/Applications"

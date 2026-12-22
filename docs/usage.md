@@ -257,9 +257,9 @@ macOS apps have no uninstaller, and moving the app to the Trash only removes the
 | Open at login | System Settings → General → Login Items ("Login Items & Extensions" on some versions of macOS), under both "Open at Login" and "App Background Activity" | Has to be unregistered by Airhand itself: if you delete the app first, a dead Airhand entry stays in both places |
 | Permissions | System Settings → Privacy & Security: Screen & System Audio Recording, Accessibility and so on | Can only be cleared while the app is still there; once it's deleted macOS can't find it any more |
 | Host configuration | `~/Library/Application Support/Airhand/host/` | Contains this Mac’s control code and host identity. The controller and preferences are separate |
-| System caches | `app.airhand.desktop` entries in the system's cache and temporary directories (`getconf DARWIN_USER_CACHE_DIR`, `DARWIN_USER_TEMP_DIR`) | macOS may retain protected cache directories. Airhand's own cache is in `~/Library/Caches/Airhand/` |
+| System caches | `app.airhand.client` entries in the system's cache and temporary directories (`getconf DARWIN_USER_CACHE_DIR`, `DARWIN_USER_TEMP_DIR`) | macOS may retain protected cache directories. Airhand's own cache is in `~/Library/Caches/Airhand/` |
 | Crash reports | `~/Library/Logs/DiagnosticReports/airhand-*.ips`, `~/Library/Application Support/CrashReporter/airhand_*.plist` | Only there if Airhand has crashed |
-| Menu bar icon settings | `~/Library/Preferences/app.airhand.desktop.plist` | macOS stores the icon position and visibility here. If you hid the icon, it may stay hidden after reinstalling |
+| Menu bar icon settings | `~/Library/Preferences/app.airhand.client.plist` | macOS stores the icon position and visibility here. If you hid the icon, it may stay hidden after reinstalling |
 
 **Uninstalling from the menu**: choose **Uninstall Airhand…**. Use **Uninstall and Keep Pairings** if you want previously paired devices to reconnect after reinstalling, or **Uninstall and Delete Host Settings** to require new pairings. Both keep personal device lists and preferences. Review the result before emptying the Trash.
 
@@ -269,7 +269,7 @@ macOS apps have no uninstaller, and moving the app to the Trash only removes the
 2. Open Terminal and clear the permissions (only Airhand's):
 
    ```bash
-   tccutil reset All app.airhand.desktop
+   tccutil reset All app.airhand.client
    ```
 
    If it says `No such bundle identifier`, check that the current app is still installed. See “Already deleted the app” below.
@@ -287,9 +287,9 @@ macOS apps have no uninstaller, and moving the app to the Trash only removes the
 **Check**: inspect the paths below and review Login Items and Privacy & Security in System Settings. Protected cache records may remain and `app.airhand.awdl` may need a restart to disappear.
 
 ```bash
-ls -d ~/Library/Application\ Support/Airhand/host ~/Library/Preferences/app.airhand.desktop.plist /Applications/Airhand.app ~/Applications/Airhand.app 2>/dev/null
+ls -d ~/Library/Application\ Support/Airhand/host ~/Library/Preferences/app.airhand.client.plist /Applications/Airhand.app ~/Applications/Airhand.app 2>/dev/null
 ls -d /Library/PrivilegedHelperTools/app.airhand.awdl /Library/LaunchDaemons/app.airhand.awdl.plist 2>/dev/null
-find "$(getconf DARWIN_USER_CACHE_DIR)" "$(getconf DARWIN_USER_TEMP_DIR)" -maxdepth 1 -name '*app.airhand.desktop' 2>/dev/null
+find "$(getconf DARWIN_USER_CACHE_DIR)" "$(getconf DARWIN_USER_TEMP_DIR)" -maxdepth 1 -name '*app.airhand.client' 2>/dev/null
 find ~/Library/Logs/DiagnosticReports ~/Library/Application\ Support/CrashReporter -maxdepth 1 -name 'airhand[-_]*' 2>/dev/null
 ```
 
