@@ -212,8 +212,8 @@ export class RemoteSession implements GamepadTarget {
   scaleMode: ScaleMode = "fit";
   /** 本地缩放收到的画面；不改变画质设置 */
   zoom = 1;
-  /** 双向同步剪贴板文本 */
-  clipboardSync = true;
+  /** 双向同步剪贴板文本（个人版默认关闭，可在会话中手动开启） */
+  clipboardSync = false;
   /** 播放远程声音（用户开关；实际只在当前查看的会话上播放） */
   audioEnabled: boolean;
   /** 对方报告本会话的静音请求，null = 还没收到或不支持。和本机播放、标签页前后台无关。 */
