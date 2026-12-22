@@ -753,10 +753,11 @@ fn usable_displays(
 
 /// 防窥（见 [`super::curtain`]）：要开着就打开，不要了就关掉（恢复原样）；黑窗口盖上了才算开着
 fn follow_privacy(curtain: &mut Option<(Curtain, Instant)>, wanted: bool, now: Instant) {
+    let allow_local_input = HUB.wants.lock().unwrap().allow_local_input;
     if !wanted {
         *curtain = None;
     } else if curtain.is_none() {
-        match Curtain::start() {
+        match Curtain::start(allow_local_input) {
             Ok(c) => *curtain = Some((c, now)),
             Err(e) => super::fail(crate::host::capture::wire_detail(&e)),
         }
@@ -769,12 +770,16 @@ fn follow_privacy(curtain: &mut Option<(Curtain, Instant)>, wanted: bool, now: I
         super::fail("the black windows over the local displays didn't show up".into());
     }
     let on = curtain.as_ref().is_some_and(|(c, _)| c.ready());
+    let screen_only = on
+        && curtain
+            .as_ref()
+            .is_some_and(|(c, _)| c.allows_local_input());
     let mut w = HUB.wants.lock().unwrap();
-    if w.on != on {
-        w.on = on;
-        if on {
-            info!("privacy mode is on");
-        }
+    let changed = w.on != on || w.screen_only != screen_only;
+    w.on = on;
+    w.screen_only = screen_only;
+    if on && changed {
+        info!(allow_local_input, "privacy mode is on");
     }
     super::publish(&w);
 }

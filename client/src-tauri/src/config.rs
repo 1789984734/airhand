@@ -185,6 +185,9 @@ pub struct Settings {
     pub usb_keyboard_mouse: bool,
     /// 防窥权限和连接时的默认行为，运行中以 `host::virtual_display` 为准。
     pub privacy_policy: PrivacyPolicy,
+    /// macOS：防窥时允许本机物理键鼠，下次开启防窥时生效。
+    #[cfg(target_os = "macos")]
+    pub privacy_allow_local_input: bool,
     /// Windows：用屏保遮住原桌面，不切换到虚拟显示器。和是否允许防窥是两件事。
     #[cfg(windows)]
     pub privacy_saver: bool,
@@ -244,6 +247,8 @@ impl Default for Settings {
             #[cfg(windows)]
             usb_keyboard_mouse: true,
             privacy_policy: PrivacyPolicy::Manual,
+            #[cfg(target_os = "macos")]
+            privacy_allow_local_input: true,
             #[cfg(windows)]
             privacy_saver: crate::host::virtual_display::saver::supported(),
             #[cfg(windows)]
@@ -383,6 +388,10 @@ fn parse(text: &str) -> Result<Settings> {
         s.usb_keyboard_mouse = v;
     }
     s.privacy_policy = PrivacyPolicy::from_doc(&doc);
+    #[cfg(target_os = "macos")]
+    if let Some(v) = doc.get("privacy_allow_local_input").and_then(Item::as_bool) {
+        s.privacy_allow_local_input = v;
+    }
     #[cfg(windows)]
     if let Some(v) = doc.get("privacy_saver").and_then(Item::as_bool) {
         s.privacy_saver = v;
@@ -967,6 +976,10 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if old.contains_key("privacy_mode") || old.contains_key("privacy_on_start") {
         put_privacy_policy(&mut doc, PrivacyPolicy::from_doc(&old));
     }
+    #[cfg(target_os = "macos")]
+    if let Some(on) = old.get("privacy_allow_local_input").and_then(Item::as_bool) {
+        put_privacy_allow_local_input(&mut doc, on);
+    }
     #[cfg(windows)]
     if let Some(on) = old.get("privacy_saver").and_then(Item::as_bool) {
         put_privacy_saver(&mut doc, on);
@@ -1390,6 +1403,29 @@ fn put_privacy_policy(doc: &mut DocumentMut, policy: PrivacyPolicy) {
             "# Try to start privacy mode when remote desktop control begins. Off by default\n"
         )
     });
+}
+
+#[cfg(target_os = "macos")]
+pub fn save_privacy_allow_local_input(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_privacy_allow_local_input(doc, on);
+        Ok(())
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn put_privacy_allow_local_input(doc: &mut DocumentMut, on: bool) {
+    put_setting(
+        doc,
+        "privacy_allow_local_input",
+        toml_edit::value(on),
+        || {
+            tr!(
+                "# macOS 防窥时允许本机物理键盘、鼠标和触控板（个人版默认开启），下次开启防窥时生效\n",
+                "# Allow the local physical keyboard, mouse and trackpad during macOS privacy mode (on by default in the personal build); applies next time privacy mode starts\n"
+            )
+        },
+    );
 }
 
 #[cfg(windows)]
@@ -2287,6 +2323,26 @@ mod tests {
             assert_eq!(text.matches("privacy_on_start = ").count(), 1);
             assert_eq!(policy(&text), p);
             assert_eq!(policy(&regenerate(Some(&text)).unwrap().to_string()), p);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn privacy_local_input_defaults_on_and_survives_regeneration() {
+        let mut doc = regenerate(None).unwrap();
+        assert!(parse(&doc.to_string()).unwrap().privacy_allow_local_input);
+        let invalid = parse("privacy_allow_local_input = 'false'").unwrap();
+        assert!(invalid.privacy_allow_local_input);
+        for on in [false, true] {
+            put_privacy_allow_local_input(&mut doc, on);
+            let text = doc.to_string();
+            assert_eq!(text.matches("privacy_allow_local_input = ").count(), 1);
+            assert_eq!(parse(&text).unwrap().privacy_allow_local_input, on);
+            doc = regenerate(Some(&text)).unwrap();
+            assert_eq!(
+                parse(&doc.to_string()).unwrap().privacy_allow_local_input,
+                on
+            );
         }
     }
 

@@ -651,6 +651,19 @@ function PrivacyGroup({ value, vdd, usbEnabled }: {
           />
         </div>
       )}
+      {value.localInput != null && value.policy !== "disabled" && (
+        <div className="row">
+          <div className="row-text">
+            <label className="row-title" htmlFor={`${id}-local-input`}>{t("privacySettings.localInput")}</label>
+            <div className="row-desc" id={`${id}-local-input-hint`}>{t("privacySettings.localInputHint")}</div>
+          </div>
+          <input
+            id={`${id}-local-input`} type="checkbox" name="privacy_allow_local_input" className="switch" role="switch"
+            checked={value.localInput} aria-describedby={`${id}-local-input-hint`} aria-disabled={busy}
+            onChange={(e) => { if (!busy) save({ localInput: e.target.checked }); }}
+          />
+        </div>
+      )}
       {showMethod && value.saver && (
         <Row title={t(value.image ? "privacySettings.custom" : "privacySettings.black")}>
           <input

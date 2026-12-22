@@ -25,7 +25,7 @@
 //! 也可以选物理屏幕隔离（旧系统默认）：只留虚拟显示器，本机显示器没有信号，连 UAC、锁屏和指针也看不到。
 //! 两者默认都挡住本机键鼠（[`block`]）。仅屏保可选 USB HID 优先，此时本机键鼠也能操作，单独报告 `ScreenOnly`。
 //! macOS 上控制端看到、操作的还是本机的显示器，本机的显示器
-//! 调黑、盖上采集时去掉的黑窗口，挡住本机的键盘鼠标（见 [`curtain`]）。
+//! 调黑、盖上采集时去掉的黑窗口，按偏好挡住或放开本机键盘鼠标，放开时也报告 `ScreenOnly`（见 [`curtain`]）。
 //!
 //! * 整台被控端一份：哪个控制端打开的都一样，哪一个都能关；
 //! * 手动模式在确认握手后接受控制端按设备发来的防窥请求；
@@ -46,7 +46,7 @@
 //! 用的是 MttVDD（Virtual Display Driver），随安装包带着，为所有用户安装时问用户要不要装（见 [`device`]）。
 //! 没装、或者 Airhand 不是为所有用户安装的（没有权限启用、停用设备）时不能补屏、扩展或隔离，仍可选隐私屏保。
 //! macOS 用系统自带的（私有的）`CGVirtualDisplay`，不用装什么；macOS 的防窥
-//! 要"辅助功能"权限（挡住本机的键盘鼠标），没有时是 [`PrivacyState::Unavailable`]。Linux 没有防窥（不发防窥的
+//! 要"辅助功能"权限（监听本机键盘鼠标和注入远程输入），没有时是 [`PrivacyState::Unavailable`]。Linux 没有防窥（不发防窥的
 //! 状态，控制端不显示这个开关）。
 //!
 //! 别的地方用的是 [`join`] 得到的 [`Lease`]：每个会话一个，会话结束时丢掉。
@@ -192,9 +192,12 @@ struct Wanted {
     /// 仅屏保：被控端明确允许 USB HID 可用时放开本机键鼠。
     #[cfg(windows)]
     saver_usb: bool,
-    /// 当前屏保实际放开了本机键鼠，不能对控制端报告已拦截。
-    #[cfg(windows)]
+    /// 当前防窥实际放开了本机键鼠，不能对控制端报告已拦截。
+    #[cfg(any(windows, target_os = "macos"))]
     screen_only: bool,
+    /// macOS：下次防窥允许本机物理键鼠。
+    #[cfg(target_os = "macos")]
+    allow_local_input: bool,
     /// macOS：有"辅助功能"权限。
     #[cfg(not(windows))]
     curtain: bool,
@@ -557,6 +560,8 @@ static HUB: LazyLock<Hub> = LazyLock::new(|| Hub {
         saver: crate::config::settings().privacy_saver,
         #[cfg(windows)]
         saver_usb: crate::config::settings().privacy_saver_usb,
+        #[cfg(target_os = "macos")]
+        allow_local_input: crate::config::settings().privacy_allow_local_input,
         ..Default::default()
     }),
     wake: Condvar::new(),
@@ -577,6 +582,8 @@ fn privacy_status(w: &Wanted, now: Instant) -> Privacy {
             false => PrivacyState::Starting,
             #[cfg(windows)]
             true if w.active_saver && w.screen_only => PrivacyState::ScreenOnly,
+            #[cfg(target_os = "macos")]
+            true if w.screen_only => PrivacyState::ScreenOnly,
             true => PrivacyState::On,
         };
         (state, None)
@@ -1194,6 +1201,29 @@ mod tests {
         assert_eq!(privacy_status(&w, now).state, PrivacyState::On);
         w.set_privacy(1, false, now);
         assert_eq!(privacy_status(&w, now).state, PrivacyState::Off);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn privacy_reports_actual_local_input_mode() {
+        let now = Instant::now();
+        let mut w = desktop(PrivacyPolicy::Manual);
+        w.allow_local_input = true;
+        w.set_privacy(1, true, now);
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::Starting);
+        w.on = true;
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::On);
+        w.screen_only = true;
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::ScreenOnly);
+        w.allow_local_input = false;
+        assert_eq!(
+            privacy_status(&w, now).state,
+            PrivacyState::ScreenOnly,
+            "修改偏好不改变已经开启的防窥"
+        );
+        w.on = false;
+        w.screen_only = false;
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::Starting);
     }
 
     #[cfg(windows)]

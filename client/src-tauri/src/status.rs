@@ -72,7 +72,7 @@ pub struct HostStatus {
     /// Windows 虚拟显示器选卡。None：不可用或旧版被控端；空字符串：自动选择。
     #[serde(default)]
     pub virtual_display_gpu: Option<String>,
-    /// Windows、macOS：被控端的防窥策略，Windows 还可选择防窥方式。
+    /// Windows、macOS：被控端的防窥策略和本机输入偏好，Windows 还可选择防窥方式。
     #[serde(default)]
     pub privacy_settings: Option<PrivacySettings>,
 }
@@ -87,6 +87,9 @@ pub struct PrivacySettings {
     /// 旧版服务没有这项，不能让托盘显示它无法保存的选项。
     #[serde(default, rename = "saverUsb")]
     pub saver_usb: Option<bool>,
+    /// macOS：防窥时允许本机物理键鼠。其他平台、旧版服务没有此设置。
+    #[serde(default, rename = "localInput")]
+    pub local_input: Option<bool>,
     pub image: bool,
     /// 更换图片后 `image` 仍为 true，设置页也要知道保存的结果。图片本身不放进状态。
     pub revision: u32,
