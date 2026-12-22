@@ -31,6 +31,7 @@ internal fun SettingsStore.controllerConfig(address: String, os: String): JSONOb
     return JSONObject()
         .put("server", address)
         .put("fingerprint", relay?.fingerprint.orEmpty())
+        .put("relayToken", relay?.relayToken.orEmpty())
         .put("trust", relay?.trustJson() ?: JSONObject.NULL)
         .put("name", deviceName())
         .put("os", os)

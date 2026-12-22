@@ -5,12 +5,28 @@ use airhand_link::net::{format_fingerprint, parse_fingerprint};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Relay {
     pub name: String,
     pub server: String,
     pub fingerprint: String,
+    #[serde(default)]
+    pub relay_token: String,
+}
+
+impl std::fmt::Debug for Relay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Relay")
+            .field("name", &self.name)
+            .field("server", &self.server)
+            .field("fingerprint", &self.fingerprint)
+            .field(
+                "relay_token",
+                &(!self.relay_token.is_empty()).then_some("<redacted>"),
+            )
+            .finish()
+    }
 }
 
 impl Relay {
@@ -25,7 +41,13 @@ impl Relay {
             name: name.to_owned(),
             server: address(server)?,
             fingerprint: pin(fingerprint)?,
+            relay_token: String::new(),
         })
+    }
+
+    pub fn with_relay_token(mut self, relay_token: &str) -> Result<Self> {
+        self.relay_token = airhand_link::net::normalize_relay_token(relay_token)?;
+        Ok(self)
     }
 }
 
@@ -85,7 +107,8 @@ impl Profile {
                 })
                 .transpose()?;
             if let Some(new) = replacement {
-                let relay = Relay::new(&new.name, &new.server, &new.fingerprint)?;
+                let relay = Relay::new(&new.name, &new.server, &new.fingerprint)?
+                    .with_relay_token(&new.relay_token)?;
                 return state.put_relay(index, relay, select);
             }
             let removed = state
@@ -109,6 +132,7 @@ impl Profile {
             let index = state.relays.iter().position(|r| r.server == relay.server);
             if let Some(i) = index {
                 relay.name.clone_from(&state.relays[i].name);
+                relay.relay_token.clone_from(&state.relays[i].relay_token);
             }
             state.put_relay(index, relay, true)
         })

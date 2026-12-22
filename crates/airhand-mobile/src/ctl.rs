@@ -32,13 +32,16 @@ use crate::rt::rt;
 use crate::session_queue::SessionQueue;
 
 /// Kotlin / Swift 的连接配置。`server: "lan"` 不连接中转，直接使用命令里的地址。
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LinkSettings {
     pub server: String,
     /// 中转证书指纹；空字符串表示第一次连上时记下（见 `airhand_link::net`）。LAN 必须留空。
     #[serde(default)]
     pub fingerprint: String,
+    /// 私有中继的准入密钥。Kotlin 只从应用私有设置读取，调试输出必须脱敏。
+    #[serde(default)]
+    pub relay_token: String,
     /// 之前第一次连上服务器时记下的指纹（Kotlin 保存在设置里，见 [`TRUST_EVENT`]）
     #[serde(default)]
     pub trust: Option<Learned>,
@@ -50,6 +53,23 @@ pub struct LinkSettings {
     /// 没有时生成一个，用 [`IDENTITY_EVENT`] 交给原生端保存。被控端为各中转和 LAN 分别保存身份。
     #[serde(default)]
     pub identity: Option<String>,
+}
+
+impl std::fmt::Debug for LinkSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkSettings")
+            .field("server", &self.server)
+            .field("fingerprint", &self.fingerprint)
+            .field(
+                "relay_token",
+                &(!self.relay_token.is_empty()).then_some("<redacted>"),
+            )
+            .field("trust", &self.trust)
+            .field("name", &self.name)
+            .field("os", &self.os)
+            .field("identity", &self.identity.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// 本机还没有身份、刚生成了一个：`{"type":"identity","key":"64 位十六进制的私钥"}`，
@@ -102,8 +122,10 @@ impl LinkSettings {
     pub fn link(&self, events: Arc<Queue<String>>) -> Result<LinkConfig> {
         if self.server == lan::NAMESPACE {
             ensure!(
-                self.fingerprint.is_empty() && self.trust.is_none(),
-                "LAN connections cannot use relay trust"
+                self.fingerprint.is_empty()
+                    && self.trust.is_none()
+                    && self.relay_token.trim().is_empty(),
+                "LAN connections cannot use relay trust or tokens"
             );
             return Ok(LinkConfig::lan(lan::DEFAULT_PORT, &self.name, &self.os));
         }
@@ -121,7 +143,8 @@ impl LinkSettings {
             self.name.clone(),
             self.os.clone(),
         )?
-        .with_store(Arc::new(EventTrust { mem, events })))
+        .with_store(Arc::new(EventTrust { mem, events }))
+        .with_relay_token(self.relay_token.clone()))
     }
 }
 
@@ -430,6 +453,7 @@ mod tests {
         let cfg = LinkSettings {
             server: "127.0.0.1:4433".into(),
             fingerprint: "zz".into(),
+            relay_token: String::new(),
             trust: None,
             name: String::new(),
             os: String::new(),
@@ -447,6 +471,7 @@ mod tests {
         let settings: LinkSettings = serde_json::from_value(cfg.clone()).unwrap();
         let link = settings.link(Arc::new(Queue::new(4))).unwrap();
         assert!(link.is_lan());
+        assert!(link.relay_token.is_none());
         assert_eq!(link.server, "lan");
         assert_eq!(link.name, "phone");
         assert_eq!(link.os, "test");
@@ -482,7 +507,30 @@ mod tests {
         assert!(Ctl::start(&serde_json::from_value(cfg.clone()).unwrap()).is_err());
         cfg["trust"] = json!(null);
         cfg["lanPort"] = json!(4434);
-        assert!(serde_json::from_value::<LinkSettings>(cfg).is_err());
+        assert!(serde_json::from_value::<LinkSettings>(cfg.clone()).is_err());
+        cfg.as_object_mut().unwrap().remove("lanPort");
+        cfg["relayToken"] = json!("secret");
+        assert!(Ctl::start(&serde_json::from_value(cfg.clone()).unwrap()).is_err());
+        cfg["relayToken"] = json!("  ");
+        assert!(Ctl::start(&serde_json::from_value(cfg).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn link_settings_redact_relay_tokens_and_identities() {
+        let token = "test-only-mobile-token";
+        let identity = "11".repeat(32);
+        let cfg: LinkSettings = serde_json::from_value(json!({
+            "server": "relay:4433",
+            "relayToken": token,
+            "identity": identity,
+        }))
+        .unwrap();
+        let debug = format!("{cfg:?}");
+        assert!(!debug.contains(token));
+        assert!(!debug.contains(&identity));
+        let link = cfg.link(Arc::new(Queue::new(4))).unwrap();
+        assert_eq!(link.relay_token.as_deref(), Some(token));
+        assert!(!format!("{link:?}").contains(token));
     }
 
     /// 第一次连上时记下的指纹：Kotlin 传回来的按服务器地址认，新记下的作为事件交给 Kotlin
@@ -519,6 +567,7 @@ mod tests {
         let ctl = Ctl::start(&LinkSettings {
             server: "127.0.0.1:1".into(),
             fingerprint: String::new(),
+            relay_token: String::new(),
             trust: None,
             name: "test".into(),
             os: "test".into(),

@@ -57,6 +57,7 @@ internal class HostRelays(
                 .put("server", relay.server)
                 .put("token", status.token)
                 .put("fingerprint", relay.fingerprint)
+                .put("relayToken", relay.relayToken)
                 .put("trust", relay.trustJson())
                 .put("identity", host?.identity ?: JSONObject.NULL)
                 .put("reclaim", host?.reclaim?.takeIf { relay.trusted }?.toJson() ?: JSONObject.NULL)

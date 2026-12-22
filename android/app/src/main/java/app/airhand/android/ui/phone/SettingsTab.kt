@@ -81,6 +81,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -640,6 +641,7 @@ internal fun ServerDialog(settings: Settings, original: String?, tv: Boolean = f
     var address by rememberSaveable { mutableStateOf(original.orEmpty()) }
     var name by rememberSaveable { mutableStateOf(old?.name.orEmpty()) }
     var fp by rememberSaveable { mutableStateOf(old?.fingerprint.orEmpty()) }
+    var relayToken by rememberSaveable { mutableStateOf(old?.relayToken.orEmpty()) }
     var forget by rememberSaveable { mutableStateOf(false) }
     var removing by rememberSaveable { mutableStateOf(false) }
     val addressError = settings.serverAddressError(original, address)
@@ -648,7 +650,9 @@ internal fun ServerDialog(settings: Settings, original: String?, tv: Boolean = f
     val remembered = old?.remembered ?: old?.fingerprint?.takeIf { it.isNotEmpty() }
     val canForget = sameAddress && pin == "" && remembered != null
     val inUse = old != null && (app.serverInUse(old.server) || host.hosting(old))
-    val onlyRename = old != null && name.trim() != old.name && sameAddress && pin == old.fingerprint && !(canForget && forget)
+    val token = Relay.normalizeToken(relayToken)
+    val onlyRename = old != null && name.trim() != old.name && sameAddress && pin == old.fingerprint &&
+        token == old.relayToken && !(canForget && forget)
     fun update(edit: (Settings) -> Settings) {
         app.updateSettings { latest ->
             // 确认时再检查，不能把已经开始共享或被会话使用的地址改掉。
@@ -696,6 +700,13 @@ internal fun ServerDialog(settings: Settings, original: String?, tv: Boolean = f
                         emptyText = stringResource(R.string.fingerprint_none), supporting = stringResource(R.string.fingerprint_hint),
                         validate = { if (Relay.normalizeFp(it) == null) ctx.getString(R.string.fingerprint_invalid) else null },
                     ) { fp = it }
+                    TvTextSetting(
+                        title = stringResource(R.string.relay_token), value = relayToken, enabled = !inUse,
+                        emptyText = stringResource(R.string.relay_token_hint),
+                        supporting = stringResource(if (token == null) R.string.relay_token_invalid else R.string.relay_token_hint),
+                        keyboardType = KeyboardType.Password, password = true,
+                        validate = { if (Relay.normalizeToken(it) == null) ctx.getString(R.string.relay_token_invalid) else null },
+                    ) { relayToken = it }
                 } else {
                     OutlinedTextField(
                         name, ::setName, label = { Text(stringResource(R.string.server_name)) }, singleLine = true,
@@ -711,6 +722,13 @@ internal fun ServerDialog(settings: Settings, original: String?, tv: Boolean = f
                         fp, { fp = it }, label = { Text(stringResource(R.string.server_fingerprint)) },
                         readOnly = inUse, isError = pin == null, maxLines = 4,
                         supportingText = { Text(stringResource(if (pin == null) R.string.fingerprint_invalid else R.string.fingerprint_hint)) },
+                    )
+                    OutlinedTextField(
+                        relayToken, { relayToken = it }, label = { Text(stringResource(R.string.relay_token)) },
+                        readOnly = inUse, isError = token == null, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        supportingText = { Text(stringResource(if (token == null) R.string.relay_token_invalid else R.string.relay_token_hint)) },
                     )
                 }
                 if (canForget) {
@@ -734,9 +752,9 @@ internal fun ServerDialog(settings: Settings, original: String?, tv: Boolean = f
         },
         confirmButton = {
             TextButton(
-                enabled = addressError == null && pin != null && (!inUse || onlyRename) &&
+                enabled = addressError == null && pin != null && token != null && (!inUse || onlyRename) &&
                     (if (original == null) settings.relays.size < Relay.MAX_RELAYS else old != null),
-                onClick = { update { it.withRelay(original, address, fp, name, canForget && forget) } },
+                onClick = { update { it.withRelay(original, address, fp, name, canForget && forget, relayToken) } },
             ) { Text(stringResource(R.string.save)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },

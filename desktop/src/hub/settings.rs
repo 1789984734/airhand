@@ -2,7 +2,7 @@
 //! Selecting or editing a controller relay never changes machine settings.
 use super::*;
 use crate::shell::Shell;
-use airhand_host::config::{HostRelay, RelayChange, ServerChoice};
+use airhand_host::config::{HostRelay, RelayChange, RelayTokenEdit, ServerChoice};
 use airhand_host::status::{AppStatus, HostRuntime, RelayStatus};
 use airhand_profile::MAX_RELAYS;
 use gpui_kit::component::InteractiveElementExt as _;
@@ -25,6 +25,7 @@ pub(super) enum Tab {
 pub(super) struct Settings {
     connections: ScrollHandle,
     editor: Option<editor::Editor>,
+    host_token: Option<editor::HostTokenEditor>,
     pending: bool,
     pub applying: bool,
     // A missing host acknowledgement must survive navigation and device saves.
@@ -45,6 +46,7 @@ impl Settings {
     pub fn close_editor(&mut self) {
         if !self.applying {
             self.editor = None;
+            self.host_token = None;
         }
     }
 }
@@ -297,6 +299,8 @@ impl Hub {
             Tab::Connections => {
                 if let Some(editor) = &self.settings.editor {
                     (11, self.relay_form(editor, cx))
+                } else if let Some(token) = &self.settings.host_token {
+                    (15, self.host_token_form(token, cx))
                 } else {
                     return self.connections_pane(gutter, cx);
                 }

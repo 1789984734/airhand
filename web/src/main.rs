@@ -206,6 +206,7 @@ async fn main() -> Result<()> {
     } else {
         LinkConfig::new(server.trim(), &fingerprint, name, os)
             .context("invalid AIRHAND_SERVER or AIRHAND_SERVER_FP")?
+            .with_relay_token(env("AIRHAND_RELAY_TOKEN").unwrap_or_default())
     };
 
     let listen: SocketAddr = env_or("AIRHAND_WEB_LISTEN", "0.0.0.0:8080")

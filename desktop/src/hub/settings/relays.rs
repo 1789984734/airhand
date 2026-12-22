@@ -490,6 +490,18 @@ impl Hub {
                     })),
             );
         }
+        if entry.host.is_some() {
+            let server = entry.server.to_owned();
+            buttons = buttons.child(
+                Button::new(entry.id("host-token"))
+                    .small()
+                    .disabled(self.settings.busy())
+                    .label(tr("准入密钥", "Access token"))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.show_host_token(&server, w, cx);
+                    })),
+            );
+        }
         row()
             .flex_wrap()
             .justify_between()

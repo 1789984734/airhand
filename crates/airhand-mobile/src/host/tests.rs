@@ -100,6 +100,20 @@ fn invalid_or_cross_address_credentials_never_become_fresh_registrations() {
 }
 
 #[test]
+fn relay_access_tokens_apply_to_relay_links_only() {
+    let cfg = config(json!([
+        {"server":"home:1", "token":"one", "relayToken":"  host-secret  "},
+        {"server":"work:1", "token":"two", "relayToken":"  "},
+        {"server":"lan", "lanPort":4434, "token":"three"}
+    ]));
+    let prepared = prepare(&HashMap::new(), &cfg.relays, &cfg.name, &cfg.os).unwrap();
+    assert_eq!(prepared[0].link.relay_token.as_deref(), Some("host-secret"));
+    assert_eq!(prepared[1].link.relay_token, None);
+    assert_eq!(prepared[2].link.relay_token, None);
+    assert!(!format!("{:?}", prepared[0].link).contains("host-secret"));
+}
+
+#[test]
 fn lan_is_one_additional_registration_not_a_relay() {
     let lan = json!({"server":"lan","lanPort":4434,"token":"local"});
     let mut rows = (0..16)
@@ -122,6 +136,7 @@ fn lan_is_one_additional_registration_not_a_relay() {
         json!([{"server":"lan","lanPort":4434,"token":"local","fingerprint":"ab".repeat(32)}]),
         json!([{"server":"lan","lanPort":4434,"token":"local","trust":{"server":"lan","fp":"ab".repeat(32)}}]),
         json!([{"server":"lan","lanPort":4434,"token":"local","reclaim":{"code":123456,"secret":"aa".repeat(16)}}]),
+        json!([{"server":"lan","lanPort":4434,"token":"local","relayToken":"secret"}]),
     ] {
         assert!(prepare(&HashMap::new(), &config(rows).relays, "phone", "test").is_err());
     }

@@ -700,6 +700,7 @@ internal fun TvTextSetting(
     enabled: Boolean = true,
     emptyText: String = "",
     keyboardType: KeyboardType = KeyboardType.Text,
+    password: Boolean = false,
     validate: (String) -> String? = { null },
     onChange: (String) -> Unit,
 ) {
@@ -722,7 +723,8 @@ internal fun TvTextSetting(
         Column(Modifier.weight(1f).padding(end = 16.dp)) {
             Text(title, color = fg, style = MaterialTheme.typography.titleMedium)
             Text(
-                error ?: value.ifBlank { emptyText },
+                error ?: if (password && value.isNotBlank()) "•".repeat(value.length.coerceAtMost(24))
+                    else value.ifBlank { emptyText },
                 color = if (error != null) colors.error else fg.copy(alpha = 0.75f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -737,6 +739,7 @@ internal fun TvTextSetting(
             supporting = supporting,
             placeholder = emptyText,
             keyboardType = keyboardType,
+            password = password,
             validate = validate,
             confirmLabel = stringResource(R.string.tv_done),
             onDismiss = { editing = false },

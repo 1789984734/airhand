@@ -11,9 +11,13 @@ data class Relay(
     val name: String = "",
     val remembered: String? = null,
     val share: Boolean = false,
+    val relayToken: String = "",
 ) {
     val label get() = name.ifBlank { server }
     internal val trusted get() = fingerprint.isNotEmpty() || remembered != null
+
+    override fun toString() = "Relay(server='$server', fingerprint='$fingerprint', name='$name', " +
+        "remembered=$remembered, relayToken=${if (relayToken.isEmpty()) "''" else "'<redacted>'"})"
 
     fun trustJson(): Any = if (fingerprint.isBlank() && remembered != null) {
         JSONObject().put("server", server).put("fp", remembered)
@@ -21,10 +25,11 @@ data class Relay(
 
     fun toJson(): JSONObject = JSONObject().put("server", server).put("name", name)
         .put("fingerprint", fingerprint).put("remembered", remembered).put("share", share)
+        .put("relayToken", relayToken)
 
     /** 改备注、开关共享或首次记住证书不需要重连控制端。 */
     fun needsRestart(next: Relay?) = next == null || server != next.server || fingerprint != next.fingerprint ||
-        (remembered != null && remembered != next.remembered)
+        relayToken != next.relayToken || (remembered != null && remembered != next.remembered)
 
     companion object {
         const val MAX_RELAYS = 16
@@ -118,6 +123,10 @@ data class Relay(
             return hex.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
         }
 
+        fun normalizeToken(value: String): String? = value.trim().takeIf {
+            it.toByteArray().size <= 512 && it.none(Char::isISOControl)
+        }
+
         fun parseList(array: JSONArray?): List<Relay> = buildList {
             if (array == null) return@buildList
             for (i in 0 until array.length()) {
@@ -132,7 +141,8 @@ data class Relay(
                 if (fp.isNotEmpty() && learned != null) continue
                 val name = o.optString("name").trim()
                 if (name.length > MAX_NAME || name.any(Char::isISOControl)) continue
-                add(Relay(server, fp, name, learned, share = o.opt("share") == true))
+                val token = normalizeToken(o.optString("relayToken")) ?: continue
+                add(Relay(server, fp, name, learned, share = o.opt("share") == true, relayToken = token))
             }
         }
     }
@@ -147,18 +157,27 @@ fun Settings.selectRelay(address: String): Settings {
 }
 
 /** 在最新的设置上合并修改，不能用打开对话框时的快照覆盖后来记住的证书。 */
-fun Settings.withRelay(original: String?, address: String, fp: String, name: String = "", forget: Boolean = false): Settings {
+fun Settings.withRelay(
+    original: String?,
+    address: String,
+    fp: String,
+    name: String = "",
+    forget: Boolean = false,
+    relayToken: String? = null,
+): Settings {
     val old = original?.let { relay(it) ?: return this }
     val addr = Relay.canonicalAddress(address) ?: return this
     val pin = Relay.normalizeFp(fp) ?: return this
     val label = name.trim()
     if (label.length > Relay.MAX_NAME || label.any(Char::isISOControl)) return this
     if (addr != original && relay(addr) != null) return this
+    val token = relayToken?.let { Relay.normalizeToken(it) ?: return this }
+        ?: old?.relayToken?.takeIf { addr == original }.orEmpty()
     // 新地址总要重新同意共享。清空手填指纹不等于忘记已确认的证书。
     val same = old?.takeIf { it.server == addr }
     val reset = forget && pin.isEmpty()
     val learned = if (reset || pin.isNotEmpty()) null else same?.let { it.fingerprint.ifEmpty { it.remembered } }
-    val entry = Relay(addr, pin, label, learned, share = same?.share == true)
+    val entry = Relay(addr, pin, label, learned, share = same?.share == true, relayToken = token)
     if (old == null) {
         if (relays.size >= Relay.MAX_RELAYS) return this
         return copy(relays = relays + entry, selectedServer = addr)
