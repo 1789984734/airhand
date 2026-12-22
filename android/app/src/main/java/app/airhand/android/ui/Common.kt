@@ -71,7 +71,9 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -343,6 +345,7 @@ fun EditTextDialog(
     validate: (String) -> String? = { null },
     singleLine: Boolean = true,
     keyboardType: KeyboardType = KeyboardType.Text,
+    password: Boolean = false,
     confirmLabel: String = stringResource(R.string.save),
 ) {
     var text by remember { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
@@ -362,6 +365,7 @@ fun EditTextDialog(
                     isError = error != null,
                     supportingText = (error ?: supporting)?.let { { Text(it) } },
                     keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = ImeAction.Done),
+                    visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
                     keyboardActions = KeyboardActions(onDone = { if (error == null) onSave(text.text) }),
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 )

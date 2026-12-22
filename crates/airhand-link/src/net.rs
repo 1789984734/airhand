@@ -75,6 +75,16 @@ pub fn relay_address(text: &str) -> Result<String> {
     Ok(format!("{}:{port}", domain.to_ascii_lowercase()))
 }
 
+/// 私有中继准入密钥：去首尾空白，最多 512 字节且不含控制字符；空字符串表示不发送。
+pub fn normalize_relay_token(value: &str) -> Result<String> {
+    let value = value.trim();
+    ensure!(
+        value.len() <= 512 && !value.chars().any(char::is_control),
+        "the relay token must be at most 512 bytes and contain no control characters"
+    );
+    Ok(value.to_owned())
+}
+
 /// 连接中转服务器所需的配置：桌面客户端编译进程序，网页控制台从环境变量读取。
 #[derive(Clone)]
 pub struct LinkConfig {
@@ -86,6 +96,8 @@ pub struct LinkConfig {
     pub name: String,
     /// 本机操作系统，仅用于展示
     pub os: String,
+    /// 私有中转服务器的可选准入密钥，不出现在调试输出里。
+    pub relay_token: Option<String>,
 }
 
 impl std::fmt::Debug for LinkConfig {
@@ -157,6 +169,7 @@ impl LinkConfig {
             trust: Trust::Lan { port },
             name: name.into(),
             os: os.into(),
+            relay_token: None,
         }
     }
 
@@ -186,7 +199,16 @@ impl LinkConfig {
             trust,
             name: name.into(),
             os: os.into(),
+            relay_token: None,
         })
+    }
+
+    /// 为私有中转服务器配置准入密钥；空白表示不发送，保持与开放服务器兼容。
+    pub fn with_relay_token(mut self, token: impl Into<String>) -> Self {
+        let token = token.into();
+        let token = token.trim();
+        self.relay_token = (!token.is_empty()).then(|| token.to_owned());
+        self
     }
 
     /// 没有配置指纹时，第一次连上时记下的指纹存进 `store`（配置了指纹时不用它）
@@ -468,7 +490,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// 服务器按顺序读；版本不兼容时它回答完就关掉，这条消息也就没人看了。
 ///
 /// 失败时返回的 [`Problem`]：证书指纹不符 → `CertMismatch`，版本不一致 → `Incompatible`，
-/// 其它（解析地址、网络、超时……）→ `ServerUnreachable`。
+/// 准入密钥缺失或错误 → `RelayUnauthorized`，其它（解析地址、网络、超时……）→ `ServerUnreachable`。
 pub async fn connect_signal(
     cfg: &LinkConfig,
     role: Role,
@@ -500,7 +522,8 @@ async fn handshake(
     let (endpoint, punch, conn, fp) =
         connect_any(&cfg.server, addrs.clone(), sni.clone(), expected, mismatch).await?;
     let (mut send, mut recv) = conn.open_bi().await?;
-    let hello = ClientHello::new(role, cfg.name.clone(), cfg.os.clone());
+    let mut hello = ClientHello::new(role, cfg.name.clone(), cfg.os.clone());
+    hello.relay_token = cfg.relay_token.clone();
     let mut out = framing::encode(&hello);
     if let Some(m) = first {
         framing::append_msg(&mut out, m);
@@ -530,6 +553,9 @@ async fn handshake(
         }
         .into());
     }
+    if resp.unauthorized {
+        return Err(Problem::RelayUnauthorized.into());
+    }
     let family = crate::direct::canonical(conn.remote_address()).is_ipv4();
     let other: Vec<_> = addrs
         .into_iter()
@@ -542,6 +568,7 @@ async fn handshake(
             other,
             sni,
             fp,
+            relay_token: cfg.relay_token.clone(),
             last: Default::default(),
         });
     }
@@ -557,12 +584,26 @@ async fn handshake(
 
 /// 主连接的映射由会话授权给出。仅在协商直连时，复用同一个 endpoint 从中转的另一
 /// 地址族再观察一次。即使首次信任，也只接受主连接已验证的那张证书，不使用外部 STUN。
-#[derive(Debug)]
 pub(crate) struct Observer {
     other: Vec<SocketAddr>,
     sni: String,
     fp: [u8; 32],
+    relay_token: Option<String>,
     last: tokio::sync::Mutex<Option<(Instant, Option<SocketAddr>)>>,
+}
+
+impl std::fmt::Debug for Observer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Observer")
+            .field("other", &self.other)
+            .field("sni", &self.sni)
+            .field("fp", &format_fingerprint(&self.fp))
+            .field(
+                "relay_token",
+                &self.relay_token.as_ref().map(|_| "<redacted>"),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl Observer {
@@ -578,7 +619,7 @@ impl Observer {
         let cfg = client_config(Some(self.fp), Arc::new(Seen::default())).ok()?;
         for &addr in &self.other {
             if let Ok(conn) = endpoint.connect_with(cfg.clone(), addr, &self.sni) {
-                attempts.spawn(observe(conn, addr.is_ipv4()));
+                attempts.spawn(observe(conn, addr.is_ipv4(), self.relay_token.clone()));
             }
         }
         let result = tokio::time::timeout(Duration::from_millis(900), async {
@@ -599,15 +640,16 @@ impl Observer {
     }
 }
 
-async fn observe(connecting: quinn::Connecting, ipv4: bool) -> Result<SocketAddr> {
+async fn observe(
+    connecting: quinn::Connecting,
+    ipv4: bool,
+    relay_token: Option<String>,
+) -> Result<SocketAddr> {
     let conn = connecting.await?;
     let (mut tx, mut rx) = conn.open_bi().await?;
-    tx.write_all(&framing::encode(&ClientHello::new(
-        Role::Observe,
-        String::new(),
-        String::new(),
-    )))
-    .await?;
+    let mut hello = ClientHello::new(Role::Observe, String::new(), String::new());
+    hello.relay_token = relay_token;
+    tx.write_all(&framing::encode(&hello)).await?;
     tx.finish()?;
     let mut buf = Vec::new();
     anyhow::ensure!(
@@ -797,6 +839,7 @@ mod tests {
             other: vec![addr],
             sni: "localhost".into(),
             fp,
+            relay_token: None,
             last: Default::default(),
         };
         let wrong = probe([0; 32]);
@@ -875,6 +918,42 @@ mod tests {
         );
         assert_eq!(interleave(vec![v4a, v6a, v4b]), [v4a, v6a, v4b]);
         assert_eq!(interleave(vec![v4a]), [v4a]);
+    }
+
+    #[test]
+    fn relay_tokens_never_appear_in_debug_output() {
+        let secret = "test-only-relay-token";
+        let cfg = LinkConfig::new("a:1", "", "n", "o")
+            .unwrap()
+            .with_relay_token(secret);
+        assert_eq!(cfg.relay_token.as_deref(), Some(secret));
+        assert!(!format!("{cfg:?}").contains(secret));
+        let observer = Observer {
+            other: vec![],
+            sni: "localhost".into(),
+            fp: [0; 32],
+            relay_token: Some(secret.into()),
+            last: Default::default(),
+        };
+        let debug = format!("{observer:?}");
+        assert!(debug.contains("<redacted>"));
+        assert!(!debug.contains(secret));
+    }
+
+    #[test]
+    fn relay_token_normalization_checks_bytes_and_control_chars() {
+        assert_eq!(
+            normalize_relay_token("  token  ").unwrap(),
+            "token".to_owned()
+        );
+        assert_eq!(normalize_relay_token("   ").unwrap(), "");
+        assert_eq!(
+            normalize_relay_token(&"密".repeat(170)).unwrap().len(),
+            510
+        );
+        assert!(normalize_relay_token(&"密".repeat(171)).is_err());
+        assert!(normalize_relay_token("bad\ntoken").is_err());
+        assert!(LinkConfig::lan(4433, "n", "o").relay_token.is_none());
     }
 
     #[test]

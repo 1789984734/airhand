@@ -275,7 +275,12 @@ impl Profile {
         } else {
             &state.relay(&server).context("unknown relay")?.fingerprint
         };
-        let link = LinkConfig::new(server, fingerprint, controller_name(), env::consts::OS)?;
+        let token = state
+            .relay(&server)
+            .map(|r| r.relay_token.as_str())
+            .unwrap_or_default();
+        let link = LinkConfig::new(server, fingerprint, controller_name(), env::consts::OS)?
+            .with_relay_token(token);
         if !link.pinned() {
             self.store.expected_in(&state, &link.server)?;
         }

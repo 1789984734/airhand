@@ -1138,3 +1138,44 @@ fn linux_hw_encoder_config_roundtrip() {
     assert_eq!(parsed.hw_encoder, HwEncoderPref::Vaapi);
     assert_eq!(parsed.vaapi_device.as_deref(), Some("/dev/dri/renderD128"));
 }
+
+#[test]
+fn relay_tokens_live_per_relay_and_reach_relay_links() {
+    with_file(ONE, |_| {
+        let secret = "host-relay-secret";
+        let edit = RelayTokenEdit::new("one:4433", &format!("  {secret}  ")).unwrap();
+        assert_eq!(edit.relay_token, secret);
+        assert!(!format!("{edit:?}").contains(secret));
+        assert!(!format!("{edit:?}").contains("\"{secret}\""));
+        assert!(format!("{edit:?}").contains("<redacted>"));
+        assert!(RelayTokenEdit::new("one:4433", "bad\ntoken").is_err());
+        assert!(RelayTokenEdit::new("one:4433", &"密".repeat(171)).is_err());
+        assert!(RelayTokenEdit::new("ONE:04433", secret).is_err());
+
+        set_relay_token(&edit).unwrap();
+        let text = std::fs::read_to_string(path().unwrap()).unwrap();
+        assert!(text.contains("relay_token ="));
+        let regenerated = regenerate(Some(&text)).unwrap().to_string();
+        assert_eq!(
+            relays::token(&checked_document(&regenerated).unwrap(), "one:4433").as_deref(),
+            Some(secret)
+        );
+        assert_eq!(
+            relay_link(&ServerChoice::new("one:4433", "").unwrap())
+                .relay_token
+                .as_deref(),
+            Some(secret)
+        );
+
+        let clear = RelayTokenEdit::new("one:4433", "").unwrap();
+        set_relay_token(&clear).unwrap();
+        let text = std::fs::read_to_string(path().unwrap()).unwrap();
+        assert!(!text.contains("relay_token"));
+        assert!(
+            relay_link(&ServerChoice::new("one:4433", "").unwrap())
+                .relay_token
+                .is_none()
+        );
+        assert!(checked_document(ONE.replace("enabled = true", "enabled = true\nrelay_token = 1").as_str()).is_err());
+    });
+}

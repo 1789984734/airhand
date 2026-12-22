@@ -40,6 +40,9 @@ pub struct RelayConfig {
     pub lan_port: Option<u16>,
     #[serde(default)]
     pub fingerprint: String,
+    /// 私有中继的准入密钥（`token` 是本机的一次性激活标识，不是中继密钥）。
+    #[serde(default)]
+    pub relay_token: String,
     pub trust: Option<Learned>,
     pub identity: Option<String>,
     pub reclaim: Option<SavedCode>,
@@ -91,11 +94,16 @@ pub(super) fn prepare(
     let mut identities = HashSet::new();
     let mut additions = Vec::new();
     for cfg in configs {
+        let relay_token = cfg.relay_token.trim();
+        let relay_token = (!relay_token.is_empty()).then(|| relay_token.to_owned());
         let target = if cfg.server == lan::NAMESPACE {
             ensure!(!has_lan, "duplicate LAN listener");
             has_lan = true;
             ensure!(
-                cfg.fingerprint.is_empty() && cfg.trust.is_none() && cfg.reclaim.is_none(),
+                cfg.fingerprint.is_empty()
+                    && cfg.trust.is_none()
+                    && cfg.reclaim.is_none()
+                    && relay_token.is_none(),
                 "LAN sharing cannot use relay credentials"
             );
             let port = cfg.lan_port.context("missing LAN port")?;
@@ -123,6 +131,10 @@ pub(super) fn prepare(
             ensure!(
                 active.relay.events.server == cfg.server && active.target == target,
                 "cannot retarget a live host activation"
+            );
+            ensure!(
+                active.relay_token == relay_token,
+                "cannot change relay token of a live host activation"
             );
             ensure!(
                 identities.insert(*active.relay.identity.public()),
@@ -173,7 +185,10 @@ pub(super) fn prepare(
         additions.push(Prepared {
             link: match target {
                 Target::Lan(port) => LinkConfig::lan(port, name, os),
-                Target::Relay(_) => LinkConfig::new(&cfg.server, &cfg.fingerprint, name, os)?,
+                Target::Relay(_) => {
+                    LinkConfig::new(&cfg.server, &cfg.fingerprint, name, os)?
+                        .with_relay_token(cfg.relay_token.clone())
+                }
             },
             token: cfg.token.clone(),
             target,
@@ -232,6 +247,7 @@ impl TrustStore for HostTrust {
 pub(super) struct Registration {
     pub relay: Arc<Relay>,
     target: Target,
+    relay_token: Option<String>,
     commands: mpsc::UnboundedSender<HostCmd>,
     task: Option<OwnedTask<()>>,
 }
@@ -239,6 +255,7 @@ pub(super) struct Registration {
 impl Registration {
     pub fn start(shared: Arc<Shared>, prepared: Prepared) -> Self {
         let relay = Relay::new(shared, &prepared);
+        let relay_token = prepared.link.relay_token.clone();
         let keep = !prepared.link.is_lan();
         let link = if keep {
             prepared.link.with_store(Arc::new(HostTrust {
@@ -268,6 +285,7 @@ impl Registration {
         Self {
             relay,
             target: prepared.target,
+            relay_token,
             commands,
             task: Some(OwnedTask(task)),
         }

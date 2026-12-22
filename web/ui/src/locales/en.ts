@@ -577,6 +577,7 @@ const en: Record<MsgKey, Msg> = {
 
   "problem.serverUnreachable": "Can't connect to the server: {detail}",
   "problem.certMismatch": "The server certificate doesn't match the pinned or remembered fingerprint. Someone may be intercepting the connection. Verify the new fingerprint independently with your administrator before updating it (AIRHAND_SERVER_FP / server-trust.txt).",
+  "problem.relayUnauthorized": "The relay server rejected the access token. Enter or correct the private relay token in Settings → Server",
   "problem.incompatible": (p) =>
     Number(p.server) > Number(p.client)
       ? "Incompatible with the server: the server is newer, please update Airhand"

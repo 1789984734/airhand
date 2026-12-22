@@ -591,6 +591,7 @@ export default {
   // 问题（类型，见 Rust 的 problem.rs）：与中转服务器的连接
   "problem.serverUnreachable": "无法连接服务器：{detail}",
   "problem.certMismatch": "服务器证书与固定的指纹或首次连接时记住的证书不一致，连接可能被人拦截。请先向管理员独立核实，再填写新指纹（AIRHAND_SERVER_FP / server-trust.txt）。",
+  "problem.relayUnauthorized": "中转服务器拒绝了准入密钥。请在设置 → 服务器里填写或更正私有中继的密钥",
   "problem.incompatible": (p) =>
     Number(p.server) > Number(p.client) ? "与服务器版本不兼容：服务器较新，请更新 Airhand" : "与服务器版本不兼容：服务器较旧，请更新服务器",
   "problem.serverLost": "与服务器的连接已断开：{detail}",

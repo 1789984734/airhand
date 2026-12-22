@@ -276,6 +276,22 @@ impl Shell {
         }
     }
 
+    pub async fn set_relay_token(&self, edit: config::RelayTokenEdit) -> Result<()> {
+        match &*self.active()? {
+            Hosting::InProcess(host) => host.set_relay_token(edit).await,
+            #[cfg(windows)]
+            Hosting::Service(link) => {
+                anyhow::ensure!(
+                    self.hub.borrow().service.is_some_and(|s| s.connected),
+                    "service unavailable"
+                );
+                tokio::time::timeout(Duration::from_secs(10), link.set_relay_token(edit))
+                    .await
+                    .context("service did not confirm the relay token change")?
+            }
+        }
+    }
+
     pub fn save_update(&self) {
         let Ok(host) = self.active() else { return };
         let (channel, check, proxy) = update_preferences(&self.updates);

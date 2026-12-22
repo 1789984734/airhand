@@ -16,7 +16,9 @@ use tokio::sync::{mpsc, oneshot};
 use tracing::warn;
 
 use super::{gate::DesktopGate, power, session, terminal, virtual_display};
-use crate::config::{self, HostRelay, LanChange, LanSettings, RelayChange, SavedHosts, SavedRelay};
+use crate::config::{
+    self, HostRelay, LanChange, LanSettings, RelayChange, RelayTokenEdit, SavedHosts, SavedRelay,
+};
 use crate::status::{LanStatus, RelayStatus, StatusHub};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +38,7 @@ pub(crate) enum Command {
     },
     Change(RelayChange, oneshot::Sender<Result<()>>),
     ChangeLan(LanChange, oneshot::Sender<Result<()>>),
+    SetRelayToken(RelayTokenEdit, oneshot::Sender<Result<()>>),
     #[cfg(test)]
     Snapshot(String, oneshot::Sender<SavedRelay>),
 }
@@ -95,6 +98,14 @@ impl HostService {
         let (reply, result) = oneshot::channel();
         self.send(Command::ChangeLan(change, reply));
         result.await.context("host stopped during LAN change")?
+    }
+
+    pub async fn set_relay_token(&self, edit: RelayTokenEdit) -> Result<()> {
+        let (reply, result) = oneshot::channel();
+        self.send(Command::SetRelayToken(edit, reply));
+        result
+            .await
+            .context("host stopped during relay token change")?
     }
 
     #[cfg(test)]
@@ -414,6 +425,11 @@ async fn run(
                         let _ = reply.send(change_lan(&hub, &mut lan, change, startup).await);
                     }
                 }
+                Some(Command::SetRelayToken(edit, reply)) => {
+                    if !reply.is_closed() {
+                        let _ = reply.send(set_relay_token(&hub, &mut slots, edit, startup).await);
+                    }
+                }
                 Some(Command::Change(change, reply)) => {
                     if !reply.is_closed() {
                         let _ = reply.send(change_relay(&hub, &mut slots, change, startup).await);
@@ -528,6 +544,25 @@ async fn change_relay(
     });
     slot.start(hub, startup).await;
     slots.insert(server, slot);
+    Ok(())
+}
+
+async fn set_relay_token(
+    hub: &StatusHub,
+    slots: &mut HashMap<String, Slot>,
+    edit: RelayTokenEdit,
+    startup: Startup,
+) -> Result<()> {
+    let edit = RelayTokenEdit::new(&edit.server, &edit.relay_token)?;
+    ensure!(slots.contains_key(&edit.server), "unknown host relay");
+    let save = edit.clone();
+    tokio::task::spawn_blocking(move || config::set_relay_token(&save))
+        .await
+        .context("host storage task stopped")??;
+    if let Some(slot) = slots.get_mut(&edit.server) {
+        slot.stop(hub).await;
+        slot.start(hub, startup).await;
+    }
     Ok(())
 }
 

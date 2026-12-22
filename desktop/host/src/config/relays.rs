@@ -105,6 +105,38 @@ impl RelayChange {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RelayTokenEdit {
+    pub server: String,
+    pub relay_token: String,
+}
+
+impl std::fmt::Debug for RelayTokenEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayTokenEdit")
+            .field("server", &self.server)
+            .field(
+                "relay_token",
+                &(!self.relay_token.is_empty()).then_some("<redacted>"),
+            )
+            .finish()
+    }
+}
+
+impl RelayTokenEdit {
+    pub fn new(server: &str, relay_token: &str) -> Result<Self> {
+        ensure!(
+            server != airhand_link::lan::NAMESPACE && address(server)? == server,
+            "noncanonical relay address"
+        );
+        Ok(Self {
+            server: server.to_owned(),
+            relay_token: airhand_link::net::normalize_relay_token(relay_token)?,
+        })
+    }
+}
+
 /// In a checked document the only alternative to an array of tables is `[]`.
 pub(super) fn records(doc: &DocumentMut) -> impl Iterator<Item = &Table> {
     doc["relays"].as_array_of_tables().into_iter().flatten()
@@ -128,6 +160,34 @@ pub(super) fn active_mut<'a>(doc: &'a mut DocumentMut, server: &str) -> Result<&
 pub fn apply_relay_change(change: &RelayChange) -> Result<()> {
     change.validate()?;
     edit(|doc| apply(doc, change))
+}
+
+pub(super) fn token(doc: &DocumentMut, server: &str) -> Option<String> {
+    records(doc)
+        .find(|t| t["server"].as_str() == Some(server))
+        .and_then(|t| t.get("relay_token"))
+        .and_then(Item::as_str)
+        .map(str::to_owned)
+}
+
+pub fn set_relay_token(edit_request: &RelayTokenEdit) -> Result<()> {
+    let checked = RelayTokenEdit::new(&edit_request.server, &edit_request.relay_token)?;
+    edit(|doc| {
+        let table = doc["relays"]
+            .as_array_of_tables_mut()
+            .and_then(|relays| {
+                relays
+                    .iter_mut()
+                    .find(|t| t["server"].as_str() == Some(checked.server.as_str()))
+            })
+            .context("unknown host relay")?;
+        if checked.relay_token.is_empty() {
+            table.remove("relay_token");
+        } else {
+            table["relay_token"] = value(&checked.relay_token);
+        }
+        Ok(())
+    })
 }
 
 fn apply(doc: &mut DocumentMut, change: &RelayChange) -> Result<()> {

@@ -91,6 +91,7 @@ fn invalid_duplicate_and_stale_edits_are_atomic_even_with_a_new_pin() {
             name: "Duplicate".into(),
             server: alias.into(),
             fingerprint: "fe".repeat(32),
+            relay_token: String::new(),
         };
         assert!(p.edit_relay(None, Some(collision.clone())).is_err());
         let other = if address(alias).unwrap() == office.server {
@@ -216,4 +217,75 @@ fn launch_overrides_use_their_own_address_and_never_replace_saved_pins() {
         assert!(p.link_for("temporary:3").is_err());
         assert_eq!(p.fingerprint, "22".repeat(32));
     }
+}
+
+#[test]
+fn relay_tokens_persist_reach_links_and_never_appear_in_debug() {
+    let dir = TempDir::new().unwrap();
+    let mut p = open(&dir);
+    let other = Relay::new("Other", "other:4433", "").unwrap();
+    p.edit_relay(None, Some(other)).unwrap();
+
+    let selected = p.relays[0]
+        .clone()
+        .with_relay_token("  main-secret  ")
+        .unwrap();
+    assert_eq!(selected.relay_token, "main-secret");
+    assert!(!format!("{selected:?}").contains("main-secret"));
+    assert!(format!("{selected:?}").contains("<redacted>"));
+    p.edit_relay(Some(&p.relays[0].clone()), Some(selected.clone()))
+        .unwrap();
+
+    let second = Relay::new("", "other:4433", "")
+        .unwrap()
+        .with_relay_token("extra-secret")
+        .unwrap();
+    let existing = p
+        .relays
+        .iter()
+        .find(|r| r.server == "other:4433")
+        .unwrap()
+        .clone();
+    p.edit_relay(Some(&existing), Some(second)).unwrap();
+
+    let mut reopened = open(&dir);
+    assert_eq!(
+        reopened.link().unwrap().relay_token.as_deref(),
+        Some("extra-secret")
+    );
+    reopened.use_relay(&selected.server).unwrap();
+    assert_eq!(
+        reopened.link().unwrap().relay_token.as_deref(),
+        Some("main-secret")
+    );
+    assert_eq!(
+        reopened.link_for("other:4433").unwrap().relay_token.as_deref(),
+        Some("extra-secret")
+    );
+    reopened.set_server("other:4433", "").unwrap();
+    assert_eq!(reopened.relays[0].relay_token, "main-secret");
+    let kept = reopened
+        .relays
+        .iter()
+        .find(|r| r.server == "other:4433")
+        .unwrap();
+    assert_eq!(kept.relay_token, "extra-secret");
+    assert_eq!(reopened.link_for("other:4433").unwrap().relay_token.as_deref(), Some("extra-secret"));
+
+    assert!(
+        Relay::new("", "other:4433", "")
+            .unwrap()
+            .with_relay_token("bad\ntoken")
+            .is_err()
+    );
+    assert!(
+        Relay::new("", "other:4433", "")
+            .unwrap()
+            .with_relay_token(&"密".repeat(171))
+            .is_err()
+    );
+    let mut raw = serde_json::to_value(&reopened.relays[0]).unwrap();
+    raw.as_object_mut().unwrap().remove("relay_token");
+    let legacy: Relay = serde_json::from_value(raw).unwrap();
+    assert_eq!(legacy.relay_token, "");
 }

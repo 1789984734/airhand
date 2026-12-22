@@ -39,8 +39,15 @@ pub fn relay_link(choice: &ServerChoice) -> Arc<LinkConfig> {
             trust: Trust::Pinned(REJECT),
             name,
             os,
+            relay_token: None,
         });
     };
+    let token = last()
+        .as_deref()
+        .and_then(|text| checked_document(text).ok())
+        .and_then(|doc| relays::token(&doc, server))
+        .unwrap_or_default();
+    let link = link.with_relay_token(token);
     if link.pinned() {
         return Arc::new(link);
     }
