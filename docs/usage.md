@@ -371,7 +371,7 @@ Set new window defaults in **Settings → Sessions**. Override any of them under
 Quick connect also uses the matching saved device when you enter its code or LAN address. Each new window takes a snapshot. Changing these options in the toolbar does not update the defaults. Terminals, remote apps and extended displays don't use this group of settings.
 
 - **Open in fullscreen** (off by default): enter once when the first control or view-only picture reaches the active window. Exiting, refocusing or reconnecting won't trigger it again.
-- **Sync clipboard** (on by default): requires a control grant and a live picture. Use **More** to turn it off for this session. View-only sessions never read or write the clipboard.
+- **Sync clipboard** (off by default): turn it on in **More** to sync after a control grant and a live picture; turning it off for this session keeps it off on reconnect in that window. View-only sessions never read or write the clipboard.
 - **System shortcuts** (Windows controller): **Off**, **Fullscreen** only or **Focused** (default, including windowed mode). Each display window uses its own fullscreen state. A temporary change under **Keys** does not affect mappings or manual shortcut buttons.
   - While the keyboard button shows **Active**, the remote receives `Alt+Tab`, `Alt+Shift+Tab`, `Alt+F4`, `Alt+Space`, `Win+D/E/R/I/V/Tab/Space`, `Win+Arrow`, `Win+Shift+Left/Right` and `Win+Ctrl+Left/Right`. With Ctrl / ⌘ swapped, `Win+Left/Right` sends `Ctrl+Left/Right` to a Mac. `Win+L` and `Ctrl+Alt+Del` stay local.
   - Esc pauses forwarding; click the picture to resume. Opening a menu or leaving the window releases capture. If **Local** appears, reselect a mode in the keyboard panel to retry. Selecting a mode closes the panel and returns to the picture.
@@ -539,7 +539,7 @@ Images are sent as lossless PNGs (up to 32 MiB encoded, 16,384 pixels per side a
 
 ### Copying and pasting files
 
-New native desktop control windows **default to clipboard sync on**. Toggle it directly in **More → Sync clipboard**. Once control is granted and the picture is live, new copies of text, images and files sync both ways, including copies made in other apps. Switching to a different Airhand window, entering **View only** or disconnecting stops sync. Returning to an interactive session uses that window's switch setting; turning it off keeps it off even on reconnect.
+New native desktop control windows **default to clipboard sync off**. Turn it on manually in **More → Sync clipboard** (or opt in via **Settings → Sessions** / per-device overrides). Once enabled, control is granted and the picture is live, new copies of text, images and files sync both ways, including copies made in other apps. Switching to a different Airhand window, entering **View only** or disconnecting stops sync. Returning to an interactive session uses that window's switch setting; turning it off keeps it off even on reconnect.
 
 **Paste once**: click the remote text field, then choose **More → Paste once**. It types only the text from your local clipboard, not images or files. It works with sync off and does not change the sync setting.
 

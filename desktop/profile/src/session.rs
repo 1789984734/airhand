@@ -42,7 +42,7 @@ pub struct SessionDefaults {
 impl Default for SessionDefaults {
     fn default() -> Self {
         Self {
-            clipboard_sync: true,
+            clipboard_sync: false,
             auto_fullscreen: false,
             shortcuts: if cfg!(windows) {
                 ShortcutMode::Focused
@@ -132,5 +132,29 @@ impl SessionOverrides {
             shortcuts: self.shortcuts.unwrap_or(defaults.shortcuts),
             mouse: self.mouse.unwrap_or(defaults.mouse),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_sync_requires_explicit_opt_in() {
+        let defaults = SessionDefaults::default();
+        assert!(!defaults.clipboard_sync);
+        assert!(!SessionOverrides::default().resolve(defaults).clipboard_sync);
+
+        let per_device = SessionOverrides {
+            clipboard_sync: Some(true),
+            ..Default::default()
+        };
+        assert!(per_device.resolve(defaults).clipboard_sync);
+
+        let global_on = SessionDefaults {
+            clipboard_sync: true,
+            ..defaults
+        };
+        assert!(SessionOverrides::default().resolve(global_on).clipboard_sync);
     }
 }
