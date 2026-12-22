@@ -440,6 +440,22 @@ fn privacy_policy_prioritizes_denial_and_defaults_to_manual() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn privacy_local_input_defaults_on_and_survives_regeneration() {
+    let mut doc = regenerate(None).unwrap();
+    assert!(parse(&doc.to_string()).unwrap().privacy_allow_local_input);
+    assert!(parse("autostart = true\nrelays = []\nprivacy_allow_local_input = 'false'\n").is_err());
+    for on in [false, true] {
+        put_privacy_allow_local_input(&mut doc, on);
+        let text = doc.to_string();
+        assert_eq!(text.matches("privacy_allow_local_input = ").count(), 1);
+        assert_eq!(parse(&text).unwrap().privacy_allow_local_input, on);
+        doc = regenerate(Some(&text)).unwrap();
+        assert_eq!(parse(&doc.to_string()).unwrap().privacy_allow_local_input, on);
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn privacy_method_does_not_grant_permission() {

@@ -32,6 +32,7 @@ pub(super) fn check_fields(doc: &DocumentMut) -> Result<()> {
         "privacy_on_start",
         "privacy_saver",
         "privacy_saver_usb",
+        "privacy_allow_local_input",
         "lock_on_end",
         "remote_terminal",
         "host_view_only",
