@@ -114,6 +114,8 @@ pub struct Config {
     /// 一次粘贴（剪贴板里的一个文件公告）经中转最多传这么多字节的内容（`None`：不限；`Some(0)`：中转不传文件，
     /// 只能走直连）。在版本握手里告诉客户端（`ServerHello::file_limit`）；服务器按单条文件流兜底（见 [`relay`]）
     pub file_limit: Option<u64>,
+    /// 可选的中继准入密钥。`None` 保持开放；设置后所有角色都在处理业务消息前鉴权。
+    pub relay_token: Option<String>,
 }
 
 impl Config {
@@ -341,22 +343,36 @@ impl Broker {
             role,
             mut name,
             mut os,
+            relay_token,
         } = framing::decode_known(&buf).context("the first message must be Hello")?;
+        let authorized = match &self.cfg.relay_token {
+            None => true,
+            Some(expected) => relay_token
+                .as_deref()
+                .is_some_and(|token| tokens::ct_eq(expected.as_bytes(), token.as_bytes())),
+        };
         let mut hello = ServerHello::new(self.cfg.file_limit);
-        if role == Role::Observe && version == SIGNAL_VERSION {
+        hello.unauthorized = version == SIGNAL_VERSION && !authorized;
+        if role == Role::Observe && version == SIGNAL_VERSION && authorized {
             hello.observed = Some(registry::observed(&conn));
         }
         write_msg(&mut send, &hello).await?;
-        if role == Role::Observe {
-            // 同样经过 QUIC 握手和连接数限制。只向请求方回报自己的映射。
-            send.finish()?;
-            let _ = timeout(HANDSHAKE_TIMEOUT, send.stopped()).await;
-            return Ok(());
-        }
         if version != SIGNAL_VERSION {
             info!(%peer, version, "rejected client: signal version mismatch");
             send.finish()?;
             // 等 Hello 被确认送达再关闭，不靠固定延时。
+            let _ = timeout(HANDSHAKE_TIMEOUT, send.stopped()).await;
+            return Ok(());
+        }
+        if !authorized {
+            info!(%peer, conn_id, ?role, "rejected client: missing or invalid relay token");
+            send.finish()?;
+            let _ = timeout(HANDSHAKE_TIMEOUT, send.stopped()).await;
+            return Ok(());
+        }
+        if role == Role::Observe {
+            // 同样经过 QUIC 握手、准入密钥和连接数限制。只向请求方回报自己的映射。
+            send.finish()?;
             let _ = timeout(HANDSHAKE_TIMEOUT, send.stopped()).await;
             return Ok(());
         }

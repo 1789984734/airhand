@@ -215,6 +215,9 @@
     <string name="fingerprint_learned">Remembered on first connection (%1$s)</string>
     <string name="fingerprint_hint">SHA-256 fingerprint from the server log (64 hex digits, colons allowed). Leave blank to remember the first certificate and reject changes.</string>
     <string name="fingerprint_invalid">The fingerprint must be 64 hex digits</string>
+    <string name="relay_token">Relay access token (optional)</string>
+    <string name="relay_token_hint">Required only by a private relay. Leave blank for an open relay.</string>
+    <string name="relay_token_invalid">Use at most 512 UTF-8 bytes and no control characters</string>
     <string name="settings_this_device">This device</string>
     <string name="device_name">Device name</string>
     <string name="device_name_hint">The name others see when they connect</string>
@@ -735,6 +738,7 @@
     <!-- Problems (types, see problem.rs in Rust) -->
     <string name="problem_server_unreachable">Can\'t connect to the server: %1$s</string>
     <string name="problem_cert_mismatch">The certificate differs from the saved or remembered fingerprint. The connection may be intercepted. If you have confirmed the server changed certificates, enter the new fingerprint in Settings.</string>
+    <string name="problem_relay_unauthorized">The relay rejected the access token. Enter or update the relay access token in Settings → Server.</string>
     <string name="problem_incompatible_update_app">Incompatible with the server: the server is newer, please update Airhand</string>
     <string name="problem_incompatible_update_server">Incompatible with the server: the server is older, please update the server</string>
     <string name="problem_server_lost">Lost the connection to the server: %1$s</string>

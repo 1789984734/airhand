@@ -415,7 +415,7 @@ class RemoteSession(
                 is ServerState.Connected -> if (client.handle() != 0L) return null
                 is ServerState.Disconnected -> {
                     // 版本不一致、证书不对、设置写错了：等下去也不会好
-                    if (!connectedOnce && s.reason.kind in listOf("incompatible", "certMismatch", "failed")) return s.reason
+                    if (!connectedOnce && s.reason.kind in listOf("incompatible", "certMismatch", "relayUnauthorized", "failed")) return s.reason
                     if (SystemClock.elapsedRealtime() - start > limitMs) return s.reason
                 }
                 else -> if (SystemClock.elapsedRealtime() - start > limitMs) return Problem("serverTimeout")

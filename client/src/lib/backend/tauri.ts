@@ -81,8 +81,8 @@ const updates: Updates = {
 
 /** 中转服务器的设置（见 src-tauri/src/config.rs 的 set_server）：保存后本机的被控端和控制台用新的设置重新连接 */
 const serverSettings: ServerSettings = {
-  get: () => invoke<ServerConfig>("server_config"),
-  set: (server, fingerprint) => invoke<ServerConfig>("set_server_config", { server, fingerprint }),
+  get: () => invoke<ServerConfig>("server_config").then((c) => ({ ...c, relayToken: c.relayToken ?? "" })),
+  set: (server, fingerprint, relayToken) => invoke<ServerConfig>("set_server_config", { server, fingerprint, relayToken }),
   setRelays: (relays) => invoke<ServerConfig>("set_relays", { relays }),
   open: (server) => new ConsoleLink(async () => {
     const url = new URL(await invoke<string>("console_url"));

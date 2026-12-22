@@ -67,6 +67,9 @@ const en: Record<MsgKey, Msg> = {
   "server.unpinnedEditHint": "Empty: the server's certificate is remembered on the first connection, and a different one is refused later",
   "server.remembered": "Certificate remembered on the first connection",
   "server.pinRemembered": "Pin it",
+  "server.relayToken": "Relay access token",
+  "server.relayTokenPlaceholder": "The private server's AIRHAND_RELAY_TOKEN",
+  "server.relayTokenHint": "Only needed for a private relay; leave empty for an open server. Stored only in this device's settings",
   "server.applyHint": "Changing the primary server disconnects devices controlling this computer. A different server will assign a new control code. To connect to devices on another server, use Add server instead.",
   "server.useDefault": "Restore defaults",
   "server.useDefaultHint": "Fill in the server address and fingerprint built into the program",
@@ -806,6 +809,7 @@ const en: Record<MsgKey, Msg> = {
 
   "problem.serverUnreachable": "Can't connect to the server: {detail}",
   "problem.certMismatch": "The server certificate doesn't match the pinned fingerprint (or the one remembered on the first connection). Someone may be intercepting the connection. If the server really got a new certificate, enter its new fingerprint (on the desktop, in Settings → Server, or delete the remembered [server_trust] in config.toml; AIRHAND_SERVER_FP / server-trust.txt for the web console)",
+  "problem.relayUnauthorized": "The relay server rejected the access token. Enter or correct the private relay token in Settings → Server",
   "problem.incompatible": (p) =>
     Number(p.server) > Number(p.client)
       ? "Incompatible with the server: the server is newer, please update Airhand"

@@ -324,8 +324,8 @@ function activeLinks(servers: RelayState[], selected: string, sessions: Session[
     }
     if (r.dispose && r.server !== selected && !sessions.some((s) => s.server === r.server)) {
       r.dispose();
-      const { name, server, fingerprint, remembered } = r;
-      return idleRelay({ name, server, fingerprint, remembered });
+      const { name, server, fingerprint, remembered, relayToken } = r;
+      return idleRelay({ name, server, fingerprint, remembered, relayToken });
     }
     return r;
   });
@@ -343,14 +343,14 @@ function selectServer(server: string) {
   if (state.servers.some((r) => r.server === server)) set(selection(state.servers, server));
 }
 
-/** 仅地址或固定指纹变了才需要换连接；保存列表、修改名字不影响现有的 Worker。 */
+/** 仅地址、固定指纹或准入密钥变了才需要换连接；保存列表、修改名字不影响现有的 Worker。 */
 function configureServers(app: AppInfo, cfg?: ServerConfig, select?: string) {
   const [primary, ...previous] = state.servers;
   const server = cfg?.server ?? app.server;
   // 主服务器的状态由原 WebSocket 上的订阅负责。保存命令返回时它可能已经重连。
-  const main = { ...primary, server, fingerprint: cfg?.fingerprint ?? "" };
+  const main = { ...primary, server, fingerprint: cfg?.fingerprint ?? "", relayToken: cfg?.relayToken ?? "" };
   const extras = (cfg?.relays ?? []).map((r) => {
-    const old = previous.find((x) => x.server === r.server && x.fingerprint === r.fingerprint);
+    const old = previous.find((x) => x.server === r.server && x.fingerprint === r.fingerprint && x.relayToken === r.relayToken);
     return old ? { ...old, ...r } : idleRelay(r);
   });
   for (const old of previous) {

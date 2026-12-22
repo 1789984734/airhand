@@ -68,6 +68,34 @@ class RelaysTest {
         assertTrue(Settings.parse(damaged).relays.isEmpty())
     }
 
+    @Test fun relayTokensAreScopedByAddressAndSurviveRenames() {
+        val primary = Settings(server = home).withRelay(home, home, "", relayToken = " home-token ")
+        assertEquals("home-token", primary.primaryRelay.relayToken)
+        val added = primary.withRelay(null, work, "", relayToken = " work-token ")
+        assertEquals("work-token", added.selectedRelay.relayToken)
+        assertEquals("home-token", added.primaryRelay.relayToken)
+        val renamed = added.withRelay(work, work, "", "Office")
+        assertEquals("work-token", renamed.selectedRelay.relayToken)
+        assertFalse(added.selectedRelay.needsRestart(renamed.selectedRelay))
+        val changed = renamed.withRelay(work, work, "", "Office", relayToken = "new-token")
+        assertTrue(renamed.selectedRelay.needsRestart(changed.selectedRelay))
+        val restored = Settings.parse(changed.withRelay(home, home, "", relayToken = "new-home").toJson())
+        assertEquals("new-home", restored.primaryRelay.relayToken)
+        assertEquals("new-token", restored.relays.single().relayToken)
+        assertFalse(restored.toString().contains("new-home"))
+        assertFalse(restored.toString().contains("new-token"))
+        assertTrue(restored.toString().contains("<redacted>"))
+        assertEquals(changed, changed.withRelay(work, work, "", "Office", relayToken = "bad\ntoken"))
+        assertEquals(changed, changed.withRelay(work, work, "", "Office", relayToken = "密".repeat(200)))
+        assertEquals("", changed.withRelay(work, work, "", "Office", relayToken = "").selectedRelay.relayToken)
+        assertEquals("", added.withRelay(work, "other:4433", "").selectedRelay.relayToken)
+
+        val legacy = Settings.parse(JSONObject().put("server", home).put("fingerprint", "")
+            .put("relays", JSONArray().put(JSONObject().put("server", work).put("fingerprint", ""))))
+        assertEquals("", legacy.primaryRelay.relayToken)
+        assertEquals("", legacy.relays.single().relayToken)
+    }
+
     @Test fun legacyDevicesAreMigratedOnceAndSameCodesNeverShareCredentialsOrPreferences() {
         val code = "123456"
         var file = """[{"code":"123456","hostKey":"key1","resume":"token1","alias":"Desk"}]"""

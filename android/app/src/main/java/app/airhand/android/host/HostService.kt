@@ -114,6 +114,7 @@ class HostService : Service() {
         val cfg = JSONObject()
             .put("server", s.server)
             .put("fingerprint", s.fingerprint)
+            .put("relayToken", s.relayToken)
             .put("trust", s.primaryRelay.trustJson())
             .put("name", app.settings.deviceName())
             .put("os", ControllerClient.osName())

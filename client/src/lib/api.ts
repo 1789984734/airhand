@@ -102,6 +102,7 @@ export type Problem =
   | { kind: "serverUnreachable"; detail: string }
   | { kind: "certMismatch" }
   | { kind: "incompatible"; server: number; client: number }
+  | { kind: "relayUnauthorized" }
   | { kind: "serverLost"; detail: string }
   // 连接被控端
   | { kind: "notConnected" }
@@ -178,6 +179,8 @@ export interface Relay {
   server: string;
   fingerprint: string;
   remembered?: string | null;
+  /** 私有中继的准入密钥，只在密码框中编辑。 */
+  relayToken?: string;
 }
 
 /** 中转服务器的设置（桌面版，与 Rust 的 config::ServerConfig 对应） */
@@ -189,6 +192,8 @@ export interface ServerConfig {
   fingerprint: string;
   /** 没有固定指纹时，第一次连上这个服务器时记住的证书指纹（还没连上过时为 null） */
   remembered: string | null;
+  /** 私有中继的准入密钥；空字符串表示开放服务器。 */
+  relayToken: string;
   /** 编译进程序的地址和指纹（恢复默认用） */
   defaultServer: string;
   defaultFingerprint: string;
@@ -321,7 +326,7 @@ export interface ServerSettings {
    * 保存（写进 config.toml），本机的被控端和控制台马上用新的设置重新连接：和控制台之间的连接会断开一下，
    * 会话自己重试。返回换好之后的设置
    */
-  set(server: string, fingerprint: string): Promise<ServerConfig>;
+  set(server: string, fingerprint: string, relayToken: string): Promise<ServerConfig>;
   setRelays(relays: Relay[]): Promise<ServerConfig>;
   open(server: string): SessionLink & { dispose(): void };
 }

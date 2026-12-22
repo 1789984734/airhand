@@ -879,10 +879,12 @@ function ServerForm({ original, onCancel, onSaved }: {
   const [removing, setRemoving] = useState(false);
   const [address, setAddress] = useState("");
   const [fingerprint, setFingerprint] = useState("");
+  const [relayToken, setRelayToken] = useState("");
   const busy = useStore((s) => s.savingServers);
   const [error, setError] = useState<Problem | null>(null);
   const addressId = useId();
   const fpId = useId();
+  const tokenId = useId();
   const nameId = useId();
 
   useEffect(() => {
@@ -899,6 +901,7 @@ function ServerForm({ original, onCancel, onSaved }: {
         setName(existing?.name ?? "");
         setAddress(original);
         setFingerprint(existing?.fingerprint ?? (original === c.server ? c.fingerprint : ""));
+        setRelayToken(existing?.relayToken ?? (original === c.server ? (c.relayToken ?? "") : ""));
       },
       (e) => live && setError(toProblem(e)),
     );
@@ -927,8 +930,9 @@ function ServerForm({ original, onCancel, onSaved }: {
   const duplicate = [cfg, ...cfg.relays].some((r) => r.server !== original && r.server.toLowerCase() === server.toLowerCase());
   const addressOk = validServer(address) && !duplicate;
   const fp = normalizeFingerprint(fingerprint);
-  const changed = server !== original || fp !== previous?.fingerprint || name.trim() !== previous?.name;
-  const isDefault = server === cfg.defaultServer && fp === cfg.defaultFingerprint;
+  const token = relayToken.trim();
+  const changed = server !== original || fp !== previous?.fingerprint || token !== (previous?.relayToken ?? "") || name.trim() !== previous?.name;
+  const isDefault = server === cfg.defaultServer && fp === cfg.defaultFingerprint && !token;
   // 没有固定指纹、还是这个服务器时，给看第一次连接时记住的证书（可以和服务器日志对一下，一键固定）
   const remembered = !fp && server === original ? previous?.remembered : null;
   const canSave = addressOk && fp !== null && changed && !busy;
@@ -941,9 +945,9 @@ function ServerForm({ original, onCancel, onSaved }: {
       if (remove) {
         onSaved(await settings.setRelays(cfg.relays.filter((r) => r.server !== original)));
       } else if (fp !== null && primary) {
-        onSaved(await settings.set(server, fp));
+        onSaved(await settings.set(server, fp, token));
       } else if (fp !== null) {
-        const entry: Relay = { server, name: name.trim(), fingerprint: fp };
+        const entry: Relay = { server, name: name.trim(), fingerprint: fp, relayToken: token };
         const list = original ? cfg.relays.map((r) => r.server === original ? entry : r) : [...cfg.relays, entry];
         const select = !original || store.get().selectedServer === original;
         onSaved(await settings.setRelays(list), select ? server : undefined);
@@ -1041,6 +1045,27 @@ function ServerForm({ original, onCancel, onSaved }: {
         )}
       </div>
 
+      <div className="field">
+        <label className="field-label" htmlFor={tokenId}>
+          <span>{t("server.relayToken")} <span className="field-optional">{t("server.optional")}</span></span>
+        </label>
+        <input
+          id={tokenId}
+          name="relayToken"
+          type="password"
+          className="text-input mono"
+          value={relayToken}
+          maxLength={512}
+          placeholder={t("server.relayTokenPlaceholder")}
+          spellCheck={false}
+          autoComplete="off"
+          autoCapitalize="off"
+          disabled={busy}
+          onChange={(e) => setRelayToken(e.target.value)}
+        />
+        <div className="field-hint">{t("server.relayTokenHint")}</div>
+      </div>
+
       {primary && <div className="field-hint">{t("server.applyHint")}</div>}
       {removing && <div className="alert warn" role="alert">{t("server.removeHint", { server: original })}</div>}
 
@@ -1061,6 +1086,7 @@ function ServerForm({ original, onCancel, onSaved }: {
             onClick={() => {
               setAddress(cfg.defaultServer);
               setFingerprint(cfg.defaultFingerprint);
+              setRelayToken("");
             }}
           >
             {t("server.useDefault")}

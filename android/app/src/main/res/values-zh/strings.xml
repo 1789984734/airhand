@@ -210,6 +210,9 @@
     <string name="fingerprint_learned">已记住首次连接时的证书（%1$s）</string>
     <string name="fingerprint_hint">服务器日志里的 SHA-256 指纹（64 位十六进制，可带冒号）。留空则记住首次连接时的证书，证书变化时拒绝连接。</string>
     <string name="fingerprint_invalid">指纹应为 64 位十六进制数字</string>
+    <string name="relay_token">中继准入密钥（可选）</string>
+    <string name="relay_token_hint">仅私有中继需要；连接开放服务器时留空。</string>
+    <string name="relay_token_invalid">最多 512 个 UTF-8 字节，且不能包含控制字符</string>
     <string name="settings_this_device">本机</string>
     <string name="device_name">设备名称</string>
     <string name="device_name_hint">连接时对方看到的名字</string>
@@ -726,6 +729,7 @@
     <!-- 问题（类型，见 Rust 的 problem.rs） -->
     <string name="problem_server_unreachable">无法连接服务器：%1$s</string>
     <string name="problem_cert_mismatch">服务器证书与设置里的指纹（或第一次连接时记住的证书）不一致，连接可能被人拦截。确认服务器更换了证书后，请在设置里填写新指纹。</string>
+    <string name="problem_relay_unauthorized">中继服务器拒绝了准入密钥，请在设置 → 服务器中填写或更新密钥。</string>
     <string name="problem_incompatible_update_app">与服务器版本不兼容：服务器较新，请更新 Airhand</string>
     <string name="problem_incompatible_update_server">与服务器版本不兼容：服务器较旧，请更新服务器</string>
     <string name="problem_server_lost">与服务器的连接已断开：%1$s</string>

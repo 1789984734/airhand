@@ -14,13 +14,30 @@ use super::ServerChoice;
 
 const MAX_RELAYS: usize = 16;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Relay {
     pub name: String,
     pub server: String,
     pub fingerprint: String,
     #[serde(default)]
     pub remembered: Option<String>,
+    #[serde(default)]
+    pub relay_token: String,
+}
+
+impl std::fmt::Debug for Relay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Relay")
+            .field("name", &self.name)
+            .field("server", &self.server)
+            .field("fingerprint", &self.fingerprint)
+            .field("remembered", &self.remembered)
+            .field(
+                "relay_token",
+                &(!self.relay_token.is_empty()).then_some("<redacted>"),
+            )
+            .finish()
+    }
 }
 
 impl Relay {
@@ -28,6 +45,7 @@ impl Relay {
         let choice = ServerChoice::new(&self.server, &self.fingerprint)?;
         self.server = choice.server;
         self.fingerprint = choice.fingerprint;
+        self.relay_token = super::normalize_relay_token(&self.relay_token)?;
         self.name = self.name.trim().to_owned();
         ensure!(self.server.len() <= 512, "server address too long");
         ensure!(
@@ -42,6 +60,7 @@ impl Relay {
         self.name == other.name
             && self.server == other.server
             && self.fingerprint == other.fingerprint
+            && self.relay_token == other.relay_token
     }
 }
 
@@ -76,6 +95,13 @@ fn read(doc: &DocumentMut) -> Vec<Relay> {
                 {
                     Some(fp) => Some(format_fingerprint(&fp)),
                     None => continue, // 不能把损坏的证书记录当成首次连接
+                },
+            },
+            relay_token: match table.get("relay_token") {
+                None => String::new(),
+                Some(item) => match item.as_str() {
+                    Some(token) => token.trim().into(),
+                    None => continue,
                 },
             },
         };
@@ -143,6 +169,9 @@ fn put(doc: &mut DocumentMut, list: &[Relay]) {
         t["name"] = value(&r.name);
         t["server"] = value(&r.server);
         t["fingerprint"] = value(&r.fingerprint);
+        if !r.relay_token.is_empty() {
+            t["relay_token"] = value(&r.relay_token);
+        }
         if let Some(fp) = &r.remembered {
             t["remembered"] = value(fp);
         }
@@ -217,7 +246,9 @@ pub fn link(
 ) -> Option<Arc<LinkConfig>> {
     let r = list.iter().find(|r| r.server == server)?;
     let (name, os) = crate::sysinfo::host_identity();
-    let link = LinkConfig::new(server, &r.fingerprint, name, os).ok()?;
+    let link = LinkConfig::new(server, &r.fingerprint, name, os)
+        .ok()?
+        .with_relay_token(&r.relay_token);
     let remembered = parse_fingerprint(r.remembered.as_deref().unwrap_or("")).ok()?;
     Some(Arc::new(link.with_store(Arc::new(RelayTrust {
         memory: MemoryTrust::with(server, remembered),
@@ -259,17 +290,21 @@ server = "extra:4433"
                 server: " a:4433 ".into(),
                 fingerprint: "AB".repeat(32),
                 remembered: None,
+                relay_token: " test-only-extra-token ".into(),
             },
             Relay {
                 name: "B".into(),
                 server: "b:4433".into(),
                 fingerprint: String::new(),
                 remembered: Some("ff".repeat(32)),
+                relay_token: String::new(),
             },
         ];
         validate(&mut list, "main:4433").unwrap();
         assert_eq!(list[0].name, "A");
         assert_eq!(list[0].fingerprint, "ab".repeat(32));
+        assert_eq!(list[0].relay_token, "test-only-extra-token");
+        assert!(!format!("{:?}", list[0]).contains("test-only-extra-token"));
         assert!(list[1].remembered.is_none());
         assert!(validate(&mut list.clone(), "A:4433").is_err());
         let mut dup = list.clone();
@@ -281,7 +316,9 @@ server = "extra:4433"
         let again = super::super::regenerate(Some(&doc.to_string())).unwrap();
         assert_eq!(read(&again), list);
         assert!(link(&list, "unknown:4433", |_, _| {}).is_none());
-        assert!(link(&list, "a:4433", |_, _| {}).unwrap().pinned());
+        let a = link(&list, "a:4433", |_, _| {}).unwrap();
+        assert!(a.pinned());
+        assert_eq!(a.relay_token.as_deref(), Some("test-only-extra-token"));
         let b = link(&list, "b:4433", |_, _| {}).unwrap();
         let airhand_link::net::Trust::FirstUse(store) = &b.trust else {
             panic!()

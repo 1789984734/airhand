@@ -71,6 +71,9 @@ export default {
   "server.unpinnedEditHint": "留空：第一次连接时记住服务器的证书，之后证书变了就拒绝连接",
   "server.remembered": "第一次连接时记住的证书",
   "server.pinRemembered": "固定为这个",
+  "server.relayToken": "中继准入密钥",
+  "server.relayTokenPlaceholder": "私有服务器的 AIRHAND_RELAY_TOKEN",
+  "server.relayTokenHint": "仅私有中转服务器需要；留空连接开放服务器。密钥只保存在本机设置中",
   "server.applyHint": "修改主服务器会断开其他设备对本机的控制。换到另一台服务器时，本机将重新获取控制码。只想连接其他服务器上的设备？请用“添加服务器”。",
   "server.useDefault": "恢复默认",
   "server.useDefaultHint": "填上编译进程序的服务器地址和指纹",
@@ -822,6 +825,7 @@ export default {
   // 问题（类型，见 Rust 的 problem.rs）：与中转服务器的连接
   "problem.serverUnreachable": "无法连接服务器：{detail}",
   "problem.certMismatch": "服务器证书与固定的指纹（或第一次连接时记住的证书）不一致，连接可能被人拦截。服务器确实换了证书的话，填上新证书的指纹（桌面版在设置 → 服务器里修改，或者删掉 config.toml 里记住的 [server_trust]；网页控制台是 AIRHAND_SERVER_FP / server-trust.txt）",
+  "problem.relayUnauthorized": "中转服务器拒绝了准入密钥。请在设置 → 服务器里填写或更正私有中继的密钥",
   "problem.incompatible": (p) =>
     Number(p.server) > Number(p.client) ? "与服务器版本不兼容：服务器较新，请更新 Airhand" : "与服务器版本不兼容：服务器较旧，请更新服务器",
   "problem.serverLost": "与服务器的连接已断开：{detail}",

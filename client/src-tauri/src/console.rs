@@ -239,7 +239,7 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         _ = status.wait_for(|s| !s.console) => {}
         _ = links.changed(), if relay.is_none() => info!("the primary relay changed"),
         // 重命名、记下证书、编辑其他服务器都不需要重连。
-        _ = relays.wait_for(|list| !list.iter().any(|r| r.server == choice.server && r.fingerprint == choice.fingerprint)),
+        _ = relays.wait_for(|list| !list.iter().any(|r| r.server == choice.server && r.fingerprint == choice.fingerprint && r.relay_token == choice.relay_token)),
             if relay.is_some() => info!("the selected relay changed"),
     }
 }

@@ -84,7 +84,7 @@ use crate::{Role, SIGNAL_VERSION};
 // ───────────────────────────── 版本握手 ─────────────────────────────
 
 /// 客户端的第一条消息；`name` 为空表示不知道本机名称。
-#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
+#[derive(Encode, Decode, Clone, PartialEq, Eq)]
 pub struct ClientHello {
     #[n(0)]
     pub version: u16,
@@ -94,6 +94,24 @@ pub struct ClientHello {
     pub name: String,
     #[n(3)]
     pub os: String,
+    /// 私有中转服务器的准入密钥；`None` 时保持旧版的四字段编码。
+    #[cbor(n(4), default, skip_if = "Option::is_none")]
+    pub relay_token: Option<String>,
+}
+
+impl std::fmt::Debug for ClientHello {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientHello")
+            .field("version", &self.version)
+            .field("role", &self.role)
+            .field("name", &self.name)
+            .field("os", &self.os)
+            .field(
+                "relay_token",
+                &self.relay_token.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 impl ClientHello {
@@ -103,6 +121,7 @@ impl ClientHello {
             role,
             name,
             os,
+            relay_token: None,
         }
     }
 }
@@ -118,6 +137,9 @@ pub struct ServerHello {
     /// 仅回答 Role::Observe：这个 QUIC 连接自己的来源地址。
     #[n(2)]
     pub observed: Option<SocketAddr>,
+    /// 中继准入密钥缺失或错误。追加字段让旧客户端仍能连接开放服务器。
+    #[cbor(n(3), default, skip_if = "crate::session::is_false")]
+    pub unauthorized: bool,
 }
 
 impl ServerHello {
@@ -126,6 +148,7 @@ impl ServerHello {
             version: SIGNAL_VERSION,
             file_limit,
             observed: None,
+            unauthorized: false,
         }
     }
 }
@@ -354,6 +377,44 @@ open_enum! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::framing;
+
+    #[test]
+    fn relay_token_is_a_backward_compatible_hello_extension() {
+        #[derive(minicbor::Encode, minicbor::Decode)]
+        struct LegacyClientHello {
+            #[n(0)]
+            version: u16,
+            #[n(1)]
+            role: Role,
+            #[n(2)]
+            name: String,
+            #[n(3)]
+            os: String,
+        }
+        #[derive(minicbor::Decode)]
+        struct LegacyServerHello {
+            #[n(0)]
+            version: u16,
+        }
+
+        let mut hello = ClientHello::new(Role::Host, "PC".into(), "W".into());
+        hello.relay_token = Some("private test token".into());
+        let wire = framing::to_vec(&hello);
+        let old: LegacyClientHello = framing::decode_known(&wire).unwrap();
+        assert_eq!((old.version, old.role), (SIGNAL_VERSION, Role::Host));
+        let decoded: ClientHello = framing::decode_known(&framing::to_vec(&old)).unwrap();
+        assert_eq!(decoded.relay_token, None);
+        assert!(!format!("{hello:?}").contains("private test token"));
+
+        let mut response = ServerHello::new(None);
+        response.unauthorized = true;
+        let old: LegacyServerHello = framing::decode_known(&framing::to_vec(&response)).unwrap();
+        assert_eq!(old.version, SIGNAL_VERSION);
+        let decoded: ServerHello =
+            framing::decode_known(&framing::to_vec(&ServerHello::new(None))).unwrap();
+        assert!(!decoded.unauthorized);
+    }
 
     #[test]
     fn unknown_connect_errors_keep_their_value() {

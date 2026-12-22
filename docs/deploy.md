@@ -19,6 +19,7 @@ Environment variables (see `docker-compose.yml`):
 | `AIRHAND_LISTEN` | `[::]:4433` | Dual-stack UDP. If unset and dual stack is unavailable, falls back to `0.0.0.0:4433` |
 | `AIRHAND_CERT` / `AIRHAND_KEY` | `data/cert.pem` / `data/key.pem` next to the server binary (`/data/cert.pem` / `/data/key.pem` in the Docker image) | Certificate paths; generated automatically if missing; the `data/` folder is created if it doesn't exist |
 | `AIRHAND_CERT_NAMES` | `airhand,localhost` | SANs written into an auto-generated certificate |
+| `AIRHAND_RELAY_TOKEN` | empty | Optional relay access token. Empty keeps the relay open. When set, every host, controller and observation connection must present the exact token before registration, subscriptions, observation or session forwarding |
 | `AIRHAND_DB` | `airhand.db` next to the certificate (by default `data/airhand.db` next to the server binary) | SQLite database with the fixed control codes (code, hash of the host's secret, last seen) and the retired ones (codes their hosts changed: code, when it was retired). Without it, codes of hosts that are offline could go to other hosts (a host still gets its code back if nobody took it), and changed codes could be taken back. If it can't be opened, or was written by a newer server, the server doesn't start and logs an error (rather than handing codes out again from an empty table) |
 | `AIRHAND_MAX_SESSIONS` | `4` | Max simultaneous controllers per host |
 | `AIRHAND_MAX_CONNS_PER_IP` | `128` | Max simultaneous connections per IPv4 address / IPv6 /64 (a web console uses one per browser tab; raise it if many hosts share one public IP) |
@@ -26,6 +27,28 @@ Environment variables (see `docker-compose.yml`):
 | `AIRHAND_CONNECTS_PER_MINUTE` | `6` | Max connections per minute from one IPv4 address / IPv6 /64 to the same host (never lower than `AIRHAND_MAX_SESSIONS`; raise it if many controllers behind one public IP connect to the same host) |
 | `AIRHAND_MAX_FILE_SIZE` | `50MiB` | Clipboard file transfer: the most one paste may send through the relay (`512KiB`, `2GiB` or a byte count; `0`: the relay carries no files; `unlimited`: no limit). Doesn't apply while the two ends have a direct path. The server only sees ciphertext and enforces it per stream: it's a resource limit, not a security boundary |
 | `RUST_LOG` | `info` | Log level |
+
+### Optional relay access token
+
+`AIRHAND_RELAY_TOKEN` restricts use of a private relay to clients that know a shared secret. The certificate fingerprint still authenticates the relay to the client; this token authenticates the client to the relay. It does not replace host pairing or end-to-end encryption.
+
+Updated desktop and Android clients accept the token under **Settings → Server**, separately for the primary relay and each additional relay. An open server ignores a token, while a protected server rejects a missing or incorrect token before processing any client operation. Older clients and the web console cannot supply this token, so they cannot use a protected relay.
+
+Enable it in two stages:
+
+1. Leave `AIRHAND_RELAY_TOKEN` empty while upgrading the server and installing the updated clients. In every client, enter the same new token under **Settings → Server** and save. Open-relay compatibility lets you verify and distribute the configuration without disconnecting devices.
+2. Generate a long, random token with a password manager or `openssl rand -base64 48`. Put it in the private `.env` next to `docker-compose.yml` (the repository already ignores that file), then restart only after every client has been configured:
+
+   ```bash
+   umask 077
+   printf 'AIRHAND_RELAY_TOKEN=%s\n' "$(openssl rand -base64 48)" >> .env
+   chmod 600 .env
+   docker compose up -d
+   ```
+
+   Do not print, commit or publish the token. The server log records only whether token enforcement is enabled. Check that configured clients reconnect and that a test client without the token is rejected.
+
+To return to an open relay, remove `AIRHAND_RELAY_TOKEN` from `.env` (or set it empty) and run `docker compose up -d`. Enabling, disabling or changing the access token does not require changing the relay certificate.
 
 The image (`ghcr.io/sqlpxc/airhand-server`, see [Images and upgrades](#images-and-upgrades)) is based on distroless and is about 28 MB. It runs as root inside the container, so the bind-mounted `data/` is writable whoever owns it (Docker creates it as root if it doesn't exist). On a Linux host with rootful Docker, the files the server creates there belong to root: use `sudo` to read, back up or delete them.
 

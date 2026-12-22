@@ -161,6 +161,8 @@ pub enum ToAgent {
     SetServer {
         server: String,
         fingerprint: String,
+        #[serde(default)]
+        relay_token: String,
     },
     SaveRelays {
         relays: Vec<crate::config::relays::Relay>,
@@ -493,10 +495,12 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
         ToAgent::SetServer {
             server,
             fingerprint,
+            relay_token,
         } => {
             // 写进配置文件、换好了之后，状态里的服务器设置跟着变（serve_tray 看着它），托盘随之换过去
             let r = tokio::task::spawn_blocking(move || {
-                let choice = crate::config::ServerChoice::new(&server, &fingerprint)?;
+                let choice = crate::config::ServerChoice::new(&server, &fingerprint)?
+                    .with_relay_token(&relay_token)?;
                 crate::config::set_server(&choice)
             })
             .await;
@@ -1050,6 +1054,7 @@ mod tests {
             &ToAgent::SetServer {
                 server: "no port".into(),
                 fingerprint: String::new(),
+                relay_token: String::new(),
             },
         )
         .await
@@ -1059,6 +1064,7 @@ mod tests {
             &ToAgent::SetServer {
                 server: " relay.example.net:4433 ".into(),
                 fingerprint: "AB".repeat(32),
+                relay_token: String::new(),
             },
         )
         .await
@@ -1077,6 +1083,7 @@ mod tests {
             name: "Secondary".into(),
             fingerprint: String::new(),
             remembered: None,
+            relay_token: String::new(),
         };
         send_line(
             &mut w,
