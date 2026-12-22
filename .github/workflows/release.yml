@@ -20,11 +20,11 @@
 #   Secrets（必需，macOS 个人版固定签名；私钥只放在 Secrets，不提交到仓库）：
 #                      AIRHAND_MACOS_CERTIFICATE_BASE64  代码签名证书和私钥导出的 .p12 的 Base64
 #                      AIRHAND_MACOS_CERTIFICATE_PASSWORD  .p12 的导出密码
-#   Secrets（可选，Android 发布签名；不配置时用一次性的调试密钥签名，装不上覆盖旧版本）：
+#   Secrets（必需，Android 个人版固定签名；复用本机既有密钥，禁止更换）：
 #                      ANDROID_KEYSTORE_BASE64    keystore 文件的 base64（base64 -w0 release.jks）
 #                      ANDROID_KEYSTORE_PASSWORD  keystore 密码
 #                      ANDROID_KEY_ALIAS          密钥别名
-#                      ANDROID_KEY_PASSWORD       密钥密码（和 keystore 密码相同可以不填）
+#                      ANDROID_KEY_PASSWORD       密钥密码（和 keystore 密码相同也要配置）
 #
 # 发布的文件（V = 版本号，如 0.4.0-rc.1）：
 #   Airhand_V_windows-x64-setup.exe      Windows 11 x64 安装包（NSIS）
@@ -396,13 +396,16 @@ jobs:
       - name: Signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "AIRHAND_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-          else
-            echo "::warning::Secret ANDROID_KEYSTORE_BASE64 is not set: the APK is signed with a throwaway debug key and can't be installed over earlier releases"
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Set all four ANDROID_KEYSTORE_* / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD secrets for persistent personal releases"
+            exit 1
           fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "AIRHAND_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
       - name: Build
         working-directory: android
@@ -414,12 +417,39 @@ jobs:
         # “e: The daemon has terminated unexpectedly ... Kotlin compile daemon is ready”
         run: ./gradlew assembleRelease -Pkotlin.compiler.execution.strategy=in-process
 
+      - name: Verify Android signature
+        working-directory: android
+        run: |
+          apks=(app/build/outputs/apk/release/*.apk)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one release APK"
+            exit 1
+          fi
+          output="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "${apks[0]}")"
+          if [[ "$output" != *"Verified using v2 scheme (APK Signature Scheme v2): true"* ]]; then
+            echo "::error::The APK must have a valid v2 signature"
+            exit 1
+          fi
+          if [[ ! "$output" =~ certificate\ SHA-256\ digest:\ ([0-9A-Fa-f:]+) ]]; then
+            echo "::error::Could not read the APK signing certificate"
+            exit 1
+          fi
+          digest="$(printf '%s' "${BASH_REMATCH[1]}" | tr -d ':' | tr 'A-F' 'a-f')"
+          if [ "$digest" != "a08c74e48d60224ce022004f5c0d911d7b5b073fa1c5ce71dc69c7a3854954ba" ]; then
+            echo "::error::The APK must keep the existing personal Android signing certificate"
+            exit 1
+          fi
+          printf 'Verified Android signing certificate SHA-256: %s\n' "$digest"
+
       - name: Collect
         run: |
           mkdir -p dist
           cp android/app/build/outputs/apk/release/*.apk "dist/Airhand_${VERSION}_android.apk"
-          rm -f "$RUNNER_TEMP/release.jks"
           ls -l dist
+
+      - name: Remove Android signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
 
       - uses: actions/upload-artifact@v7
         with:
