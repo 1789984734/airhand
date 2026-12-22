@@ -126,7 +126,9 @@ riv-gpu = { path = "../riv/gpu" }
 ### macOS 说明
 
 - 不带参数时打包本机架构的构建。如果 Cargo 用了 `--target`，请传入相同的目标三元组，例如 `bash packaging/macos/build.sh x86_64-apple-darwin`。再次打包前请先移走已有的 `dist/Airhand.app`
-- `packaging/macos/Info.plist` 和 `packaging/macos/Entitlements.plist` 提供应用信息和 Hardened Runtime 权限（包括麦克风访问）。脚本做临时签名并验证应用和磁盘映像，**没有**使用 Developer ID 签名或 Apple 公证。macOS 可能阻止下载的应用运行，升级后也可能需要重新授权
+- `packaging/macos/Info.plist` 和 `packaging/macos/Entitlements.plist` 提供应用信息和 Hardened Runtime 权限（包括麦克风访问）。少了 `com.apple.security.device.audio-input` 的话，系统会直接拒绝麦克风，也不弹授权框
+- 个人版使用固定的自签代码签名证书（`Airhand Personal Code Signing`，bundle ID `app.airhand.client`），没有经过 Apple 公证：下载或隔空投送到别的 Mac 上可能被拦截（提示“已损坏”或“无法验证”），要先执行一次 `xattr -dr com.apple.quarantine /Applications/Airhand.app`
+- 系统按 designated requirement 记住授予的权限。`build.sh` 默认使用 `Airhand Personal Code Signing` 签名（可用 `AIRHAND_MACOS_SIGNING_IDENTITY` 覆盖）；每次发布保持同一 bundle ID 和证书，避免更新后重新授权。证书有效期到 2027 年 12 月 22 日；换证书会改变 designated requirement，需要重新授权一次
 
 ### Linux 说明
 

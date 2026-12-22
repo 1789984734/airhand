@@ -126,7 +126,9 @@ From the root, run `cargo test --locked --manifest-path desktop/Cargo.toml -p ai
 ### macOS notes
 
 - Without an argument the script packages the local build. If you used Cargo's `--target`, pass the same triple, e.g. `bash packaging/macos/build.sh x86_64-apple-darwin`. Move any previous `dist/Airhand.app` aside before packaging again
-- `packaging/macos/Info.plist` and `packaging/macos/Entitlements.plist` supply bundle metadata and Hardened Runtime permissions, including microphone access. The script signs ad hoc and verifies the app and disk image. This is **not** Developer ID signing or notarization. macOS may block downloaded builds or require permissions again after an upgrade
+- `packaging/macos/Info.plist` and `packaging/macos/Entitlements.plist` supply bundle metadata and Hardened Runtime permissions, including microphone access. Without `com.apple.security.device.audio-input`, macOS denies the microphone silently, without asking
+- The personal build uses a fixed self-signed certificate (`Airhand Personal Code Signing`, bundle ID `app.airhand.client`) and is not notarized: a copy downloaded or AirDropped to another Mac may be blocked ("damaged" / "can't be verified"), so run `xattr -dr com.apple.quarantine /Applications/Airhand.app` once first
+- macOS remembers granted permissions by designated requirement. `build.sh` signs with `Airhand Personal Code Signing` by default (override with `AIRHAND_MACOS_SIGNING_IDENTITY`); keep the same bundle ID and certificate for every release so updates retain permissions. The certificate expires on December 22, 2027. Replacing it changes the designated requirement and requires granting permissions once again
 
 ### Linux notes
 
