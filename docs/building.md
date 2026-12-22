@@ -123,8 +123,8 @@ Test native support with `cargo test --manifest-path src-tauri/Cargo.toml --lib 
 ### macOS notes
 
 - For just the .app use `npm run tauri build -- --bundles app`; it is built for the machine's own architecture (arm64 on Apple silicon)
-- The app is only ad-hoc signed, not notarized: a copy downloaded or AirDropped to another Mac won't open ("damaged" / "can't be verified"; right-click → Open doesn't help either), so run `xattr -dr com.apple.quarantine /Applications/Airhand.app` once first
-- macOS remembers granted permissions by code signature, and an ad-hoc signature changes with every build: after rebuilding, remove Airhand in System Settings → Privacy & Security and grant the permissions again. For long-term use, put your own Developer ID in `signingIdentity` in `client/src-tauri/tauri.macos.conf.json`
+- The app uses a fixed self-signed code-signing certificate and is not notarized: a copy downloaded or AirDropped to another Mac won't open ("damaged" / "can't be verified"; right-click → Open doesn't help either), so run `xattr -dr com.apple.quarantine /Applications/Airhand.app` once first
+- macOS remembers granted permissions by designated requirement. This personal fork fixes `signingIdentity` to `Airhand Personal Code Signing` in `client/src-tauri/tauri.macos.conf.json`; keep the same bundle ID and certificate for every release so updates retain permissions. The certificate expires on December 22, 2027. Replacing it changes the designated requirement and requires granting permissions once again
 - Bundles are signed with the Hardened Runtime, using the entitlements in `client/src-tauri/Entitlements.plist`. Without `com.apple.security.device.audio-input`, macOS denies the microphone silently, without asking
 
 ## Android (APK)

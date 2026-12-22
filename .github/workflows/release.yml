@@ -17,6 +17,9 @@
 #   更新加速（两项一起配置，见 docs/building.zh-CN.md；不配置只支持直连）：
 #   Variable: AIRHAND_UPDATE_PUBLIC_KEY    P-256 公钥（SPKI，Base64）
 #   Secret:   AIRHAND_UPDATE_PRIVATE_KEY   对应的私钥（PEM，只给 Publish 的签名步骤）
+#   Secrets（必需，macOS 个人版固定签名；私钥只放在 Secrets，不提交到仓库）：
+#                      AIRHAND_MACOS_CERTIFICATE_BASE64  代码签名证书和私钥导出的 .p12 的 Base64
+#                      AIRHAND_MACOS_CERTIFICATE_PASSWORD  .p12 的导出密码
 #   Secrets（可选，Android 发布签名；不配置时用一次性的调试密钥签名，装不上覆盖旧版本）：
 #                      ANDROID_KEYSTORE_BASE64    keystore 文件的 base64（base64 -w0 release.jks）
 #                      ANDROID_KEYSTORE_PASSWORD  keystore 密码
@@ -284,12 +287,53 @@ jobs:
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
 
+      - name: Import macOS signing certificate
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.AIRHAND_MACOS_CERTIFICATE_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.AIRHAND_MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$CERTIFICATE_BASE64" ] || [ -z "$CERTIFICATE_PASSWORD" ]; then
+            echo "::error::Set AIRHAND_MACOS_CERTIFICATE_BASE64 and AIRHAND_MACOS_CERTIFICATE_PASSWORD in Actions secrets"
+            exit 1
+          fi
+          certificate="$RUNNER_TEMP/airhand-signing.p12"
+          keychain="$RUNNER_TEMP/airhand-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 32)"
+          printf '%s' "$CERTIFICATE_BASE64" | base64 -d > "$certificate"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$certificate" -P "$CERTIFICATE_PASSWORD" -k "$keychain" -t agg -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain"
+          echo "AIRHAND_MACOS_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
       # CI=true 时 Tauri 打 dmg 跳过 Finder 排版（CI 里没有图形会话）
       - name: Build
         working-directory: client
         run: |
           npm ci --no-audit --no-fund
           npx tauri build --target ${{ matrix.target }}
+
+      - name: Verify macOS signature
+        run: |
+          app="client/src-tauri/target/${{ matrix.target }}/release/bundle/macos/Airhand.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          expected='identifier "app.airhand.client" and certificate leaf = H"10f2f2e9136eb67568d93d2c80132e7cbb3496f2"'
+          actual="$(codesign -d -r- "$app" 2>&1)"
+          printf '%s\n' "$actual"
+          if [[ "$actual" != *"designated => $expected"* ]]; then
+            echo "::error::The app must keep bundle ID app.airhand.client and the personal signing certificate"
+            exit 1
+          fi
+
+      - name: Remove signing keychain
+        if: always()
+        run: |
+          if [ -n "$AIRHAND_MACOS_KEYCHAIN" ]; then
+            security delete-keychain "$AIRHAND_MACOS_KEYCHAIN" || true
+          fi
+          rm -f "$RUNNER_TEMP/airhand-signing.p12"
 
       - name: Collect
         run: |
@@ -670,7 +714,7 @@ jobs:
           | Relay server, Linux arm64 | $(link "airhand-server_${v}_linux-arm64.tar.gz") |
           | Relay server, Windows x64 | $(link "airhand-server_${v}_windows-x64.zip") |
 
-          - **macOS**: ad-hoc signed, not notarized, so macOS refuses to open it ("damaged" / "can't be verified"). After dragging Airhand into Applications, run this once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`
+          - **macOS**: self-signed, not notarized, so macOS refuses to open it ("damaged" / "can't be verified"). After dragging Airhand into Applications, run this once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`
           - **Android TV / Google TV**: the same APK; sideload it (e.g. \`adb install\`) and it shows up in the TV's launcher. View only, operated entirely with the remote
           - **Linux**: \`sudo apt install ./Airhand_${v}_linux-x64.deb\` (pulls in the tray, audio and GStreamer dependencies)
           - **iOS**: the IPA has no real signature; re-sign it (Sideloadly, AltStore or your own certificate) before installing
