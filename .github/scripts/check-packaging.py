@@ -63,7 +63,7 @@ class Packaging(unittest.TestCase):
         check, = [s for s in jobs["prepare"]["steps"] if s.get("name") == "Check signing configuration"]
         for mask in range(64):
             public, private, store, alias, password, key_password = [bool(mask & (1 << n)) for n in range(6)]
-            valid = public == private and store == alias == password and (not key_password or store)
+            valid = public == private and store and alias and password and key_password
             env = {"AIRHAND_UPDATE_PUBLIC_KEY": "public" if public else "",
                    "HAS_UPDATE_PRIVATE_KEY": str(private).lower(), "HAS_KEYSTORE": str(store).lower(),
                    "HAS_ALIAS": str(alias).lower(), "HAS_PASSWORD": str(password).lower(),
@@ -79,19 +79,31 @@ class Packaging(unittest.TestCase):
         notes, = [step for step in jobs["release"]["steps"] if step.get("name") == "Release notes"]
         self.assertEqual(android["outputs"]["signing"], "${{ steps.signing.outputs.mode }}")
         self.assertEqual(notes["env"]["APK_SIGNING"], "${{ needs.android.outputs.signing }}")
-        for key, expected in [("", "throwaway debug key"), ("dGVzdA==", "same signing key")]:
-            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as temp:
-                env = {"PATH": os.environ["PATH"], "RUNNER_TEMP": temp, "KEYSTORE_BASE64": key,
-                       "GITHUB_OUTPUT": "outputs", "GITHUB_ENV": "env"}
-                subprocess.run(["bash", "-eu", "-c", signing["run"]], cwd=temp, env=env, check=True,
-                               stdout=subprocess.DEVNULL)
+        complete = {"KEYSTORE_BASE64": "dGVzdA==", "KEYSTORE_PASSWORD": "pw",
+                    "KEY_ALIAS": "alias", "KEY_PASSWORD": "keypw"}
+        cases = [({k: "" for k in complete}, False)]
+        for missing in complete:
+            partial = dict(complete)
+            partial[missing] = ""
+            cases.append((partial, False))
+        cases.append((complete, True))
+        for overrides, ok in cases:
+            with self.subTest(ok=ok, overrides=overrides), tempfile.TemporaryDirectory() as temp:
+                env = {"PATH": os.environ["PATH"], "RUNNER_TEMP": temp,
+                       "GITHUB_OUTPUT": "outputs", "GITHUB_ENV": "env", **overrides}
+                result = subprocess.run(["bash", "-eu", "-c", signing["run"]], cwd=temp, env=env,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.assertEqual(result.returncode, 0 if ok else 1)
+                if not ok:
+                    continue
                 mode = (Path(temp) / "outputs").read_text().strip().removeprefix("mode=")
+                self.assertEqual(mode, "keystore")
                 env = {"VERSION": "1.2.3", "TAG": "v1.2.3", "GH_REPO": "owner/repo",
                        "REGISTRY": "ghcr.io/owner", "APK_SIGNING": mode}
                 subprocess.run(["bash", "-eu", "-c", notes["run"]], cwd=temp, env=env, check=True,
                                stdout=subprocess.DEVNULL)
                 text = (Path(temp) / "notes.md").read_text(encoding="utf-8")
-                self.assertIn(expected, text)
+                self.assertIn("same signing key", text)
                 self.assertIn("Uninstalling deletes app data", text)
                 env.update(VERSION="0.6.0-rc.1", TAG="v0.6.0-rc.1")
                 subprocess.run(["bash", "-eu", "-c", notes["run"]], cwd=temp, env=env, check=True,
@@ -99,7 +111,12 @@ class Packaging(unittest.TestCase):
                 rc = (Path(temp) / "notes.md").read_text(encoding="utf-8")
                 self.assertIn("Fresh installs only", rc)
                 self.assertNotIn("install over the existing app", rc)
-                self.assertIn(expected, rc)
+                self.assertIn("same signing key", rc)
+
+        verify, = [s for s in android["steps"] if s.get("name") == "Verify Android signature"]
+        self.assertIn("a08c74e48d60224ce022004f5c0d911d7b5b073fa1c5ce71dc69c7a3854954ba", verify["run"])
+        self.assertIn("Verified using v2 scheme", verify["run"])
+        self.assertIn("Expected exactly one release APK", verify["run"])
 
     def test_artifacts_match_signed_update_fixture(self):
         fixture = json.loads((ROOT / ".github/scripts/test-update.json").read_bytes())
