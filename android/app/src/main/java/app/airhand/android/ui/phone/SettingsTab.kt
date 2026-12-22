@@ -83,6 +83,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -664,6 +665,7 @@ private fun ServerDialog(settings: Settings, original: String?, onDismiss: () ->
     var address by rememberSaveable { mutableStateOf(original.orEmpty()) }
     var name by rememberSaveable { mutableStateOf(old?.name.orEmpty()) }
     var fp by rememberSaveable { mutableStateOf(old?.fingerprint.orEmpty()) }
+    var relayToken by rememberSaveable { mutableStateOf(old?.relayToken.orEmpty()) }
     var forget by rememberSaveable { mutableStateOf(false) }
     var removing by rememberSaveable { mutableStateOf(false) }
     val addressError = when {
@@ -672,8 +674,10 @@ private fun ServerDialog(settings: Settings, original: String?, onDismiss: () ->
         else -> null
     }
     val badFp = Relay.normalizeFp(fp) == null
+    val token = Relay.normalizeToken(relayToken)
     val inUse = original != null && (app.serverInUse(original) || primary && HostState.value.running)
-    val onlyRename = old != null && name.trim() != old.name && address == original && fp == old.fingerprint && !forget
+    val onlyRename = old != null && name.trim() != old.name && address == original && fp == old.fingerprint &&
+        token == old.relayToken && !forget
     if (removing && original != null && !primary) {
         ConfirmDialog(
             title = stringResource(R.string.server_remove),
@@ -714,6 +718,13 @@ private fun ServerDialog(settings: Settings, original: String?, onDismiss: () ->
                     readOnly = inUse, isError = badFp, maxLines = 4,
                     supportingText = { Text(stringResource(if (badFp) R.string.fingerprint_invalid else R.string.fingerprint_hint)) },
                 )
+                OutlinedTextField(
+                    relayToken, { relayToken = it }, label = { Text(stringResource(R.string.relay_token)) },
+                    readOnly = inUse, isError = token == null, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    supportingText = { Text(stringResource(if (token == null) R.string.relay_token_invalid else R.string.relay_token_hint)) },
+                )
                 if (old?.remembered != null && address.trim().equals(original, true) && fp.isBlank()) {
                     Text(stringResource(R.string.fingerprint_learned, old.remembered), style = MaterialTheme.typography.bodySmall)
                     Row(Modifier.toggleable(forget, enabled = !inUse, role = Role.Checkbox) { forget = it },
@@ -729,9 +740,9 @@ private fun ServerDialog(settings: Settings, original: String?, onDismiss: () ->
         },
         confirmButton = {
             TextButton(
-                enabled = addressError == null && !badFp && (!inUse || onlyRename),
+                enabled = addressError == null && !badFp && token != null && (!inUse || onlyRename),
                 onClick = {
-                    app.updateSettings { it.withRelay(original, address, fp, name, forget) }
+                    app.updateSettings { it.withRelay(original, address, fp, name, forget, relayToken) }
                     onDismiss()
                 },
             ) { Text(stringResource(R.string.save)) }

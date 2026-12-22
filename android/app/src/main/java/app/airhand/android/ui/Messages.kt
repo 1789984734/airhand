@@ -104,6 +104,7 @@ object Messages {
     fun problemRes(p: Problem): Int? = when (p.kind) {
         "serverUnreachable" -> R.string.problem_server_unreachable
         "certMismatch" -> R.string.problem_cert_mismatch
+        "relayUnauthorized" -> R.string.problem_relay_unauthorized
         "incompatible" -> if ((p.server ?: 0) > (p.client ?: 0)) R.string.problem_incompatible_update_app
         else R.string.problem_incompatible_update_server
         "serverLost" -> R.string.problem_server_lost

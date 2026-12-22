@@ -132,6 +132,7 @@ class ControllerClient(private val settings: SettingsStore, val address: String,
         val cfg = JSONObject()
             .put("server", s.server)
             .put("fingerprint", s.fingerprint)
+            .put("relayToken", s.relayToken)
             .put("trust", s.trustJson())
             .put("name", settings.deviceName())
             .put("os", osName())

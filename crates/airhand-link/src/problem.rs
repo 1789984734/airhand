@@ -30,6 +30,8 @@ pub enum Problem {
     CertMismatch,
     /// 与服务器的协议版本不一致（由双方版本号判断该更新哪一方）
     Incompatible { server: u16, client: u16 },
+    /// 私有中转服务器要求准入密钥，而本机没有配置或配置错误
+    RelayUnauthorized,
     /// 与服务器的连接断开了，或者连上之后出错
     ServerLost { detail: String },
 
@@ -109,7 +111,10 @@ impl Problem {
 
     /// 重试也不会好的问题（版本不一致），应该放慢重连
     pub fn is_fatal(&self) -> bool {
-        matches!(self, Problem::Incompatible { .. })
+        matches!(
+            self,
+            Problem::Incompatible { .. } | Problem::RelayUnauthorized
+        )
     }
 
     /// 对方有意结束的会话，要用户来决定的问题（身份变了、要配对码……），
@@ -147,6 +152,7 @@ impl fmt::Display for Problem {
                     "protocol version mismatch (server {server}, client {client})"
                 )
             }
+            Problem::RelayUnauthorized => f.write_str("the relay server rejected the access token"),
             Problem::ServerLost { detail } => write!(f, "lost connection to the server: {detail}"),
             Problem::NotConnected => f.write_str("not connected to the server yet"),
             Problem::InvalidCode => f.write_str("the control code must be 6 digits"),
@@ -228,6 +234,10 @@ mod tests {
     fn json_shape() {
         let v = |p: &Problem| serde_json::to_value(p).unwrap();
         assert_eq!(v(&Problem::CertMismatch), json!({ "kind": "certMismatch" }));
+        assert_eq!(
+            v(&Problem::RelayUnauthorized),
+            json!({ "kind": "relayUnauthorized" })
+        );
         assert_eq!(
             v(&Problem::Incompatible {
                 server: 3,

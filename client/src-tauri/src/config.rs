@@ -164,12 +164,14 @@ impl PrivacyPolicy {
 }
 
 /// 进程启动时读到的配置。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Settings {
     /// 中转服务器地址（`server`）。控制台里改了之后以 [`link`] 为准
     pub server: String,
     /// 中转服务器证书指纹（`server_fp`），空字符串表示第一次连接时记下（见 [`FileTrust`]）。同上
     pub server_fp: String,
+    /// 私有中继的准入密钥（`relay_token`），空白表示不发送。实现 Debug 时不得输出它。
+    pub relay_token: String,
     /// 开机自动启动（`autostart`，Windows 安装版）。macOS 上以系统设置为准，这一项只是记录（见 [`autostart_default_pending`]）
     pub autostart: bool,
     /// 界面语言（`language`）：主窗口的设置里选过的。`None`：没选过，跟随系统语言
@@ -234,11 +236,25 @@ pub struct Settings {
     saved_code: Option<(i64, String)>,
 }
 
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings")
+            .field("server", &self.server)
+            .field("server_fp", &self.server_fp)
+            .field(
+                "relay_token",
+                &(!self.relay_token.is_empty()).then_some("<redacted>"),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             server: DEFAULT_SERVER.to_string(),
             server_fp: DEFAULT_SERVER_FP.to_string(),
+            relay_token: String::new(),
             autostart: true,
             language: None,
             theme: crate::theme::Theme::default(),
@@ -380,6 +396,12 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(v) = doc.get("server_fp").and_then(|v| v.as_str()) {
         s.server_fp = v.to_string();
     }
+    if let Some(v) = doc.get("relay_token").and_then(|v| v.as_str()) {
+        match normalize_relay_token(v) {
+            Ok(token) => s.relay_token = token,
+            Err(e) => warn!("config.toml: invalid relay_token ({e}); ignoring it"),
+        }
+    }
     if let Some(v) = doc.get("autostart").and_then(|v| v.as_bool()) {
         s.autostart = v;
     }
@@ -488,14 +510,17 @@ fn parse(text: &str) -> Result<Settings> {
 /// 现在用的中转服务器设置：启动时按配置文件，之后在控制台里改了就换掉（[`set_server`]、[`apply_server`]）
 static LINK: LazyLock<watch::Sender<Arc<LinkConfig>>> = LazyLock::new(|| {
     let s = settings();
-    watch::Sender::new(new_link(&s.server, &s.server_fp))
+    watch::Sender::new(new_link(&s.server, &s.server_fp, &s.relay_token))
 });
 
-fn new_link(server: &str, fp: &str) -> Arc<LinkConfig> {
+fn new_link(server: &str, fp: &str, relay_token: &str) -> Arc<LinkConfig> {
     let (name, os) = crate::sysinfo::host_identity();
     Arc::new(
         LinkConfig::new(server, fp, name.clone(), os.clone())
-            .map(|l| l.with_store(Arc::new(FileTrust::default())))
+            .map(|l| {
+                l.with_store(Arc::new(FileTrust::default()))
+                    .with_relay_token(relay_token)
+            })
             .unwrap_or_else(|e| {
                 // 指纹写错了：不能因此就不校验证书。用一个不可能对得上的指纹，连接时报"证书指纹不匹配"
                 error!("config.toml: invalid server_fp ({e:#}), refusing to connect");
@@ -504,6 +529,7 @@ fn new_link(server: &str, fp: &str) -> Arc<LinkConfig> {
                     trust: Trust::Pinned([0; 32]),
                     name,
                     os,
+                    relay_token: None,
                 }
             }),
     )
@@ -520,14 +546,30 @@ pub fn watch_link() -> watch::Receiver<Arc<LinkConfig>> {
     LINK.subscribe()
 }
 
-/// 中转服务器的设置：地址和固定的证书指纹（控制台里改的，见 [`set_server`]）。
+/// 中转服务器的设置：地址、固定的证书指纹和可选准入密钥（控制台里改的，见 [`set_server`]）。
 /// 也经命名管道在托盘和 Windows 服务里的被控端之间传（见 `winsvc::ipc`）
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerChoice {
     /// `host:port`（UDP）
     pub server: String,
     /// 固定的证书指纹（64 位小写十六进制）；空字符串：不固定，第一次连接时记住服务器的证书（见 [`FileTrust`]）
     pub fingerprint: String,
+    /// 私有中继的准入密钥；空字符串表示不发送。
+    #[serde(default)]
+    pub relay_token: String,
+}
+
+impl std::fmt::Debug for ServerChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerChoice")
+            .field("server", &self.server)
+            .field("fingerprint", &self.fingerprint)
+            .field(
+                "relay_token",
+                &(!self.relay_token.is_empty()).then_some("<redacted>"),
+            )
+            .finish()
+    }
 }
 
 impl ServerChoice {
@@ -542,7 +584,13 @@ impl ServerChoice {
         Ok(Self {
             server: server.to_string(),
             fingerprint,
+            relay_token: String::new(),
         })
+    }
+
+    pub fn with_relay_token(mut self, relay_token: &str) -> Result<Self> {
+        self.relay_token = normalize_relay_token(relay_token)?;
+        Ok(self)
     }
 
     /// `link` 用的设置
@@ -553,8 +601,17 @@ impl ServerChoice {
                 Trust::Pinned(fp) => format_fingerprint(fp),
                 Trust::FirstUse(_) => String::new(),
             },
+            relay_token: link.relay_token.clone().unwrap_or_default(),
         }
     }
+}
+
+fn normalize_relay_token(value: &str) -> Result<String> {
+    let value = value.trim();
+    if value.len() > 512 || value.chars().any(char::is_control) {
+        bail!("the relay token must be at most 512 bytes and contain no control characters");
+    }
+    Ok(value.to_owned())
 }
 
 /// 服务器地址要写成 `host:port`：端口 1~65535，主机名里不能有空白，IPv6 地址写在方括号里
@@ -580,7 +637,7 @@ fn check_server(s: &str) -> Result<()> {
 }
 
 /// 控制台的服务器设置里显示的
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerConfig {
     /// 仅用于控制其他设备；切换它们不会重新注册本机。
@@ -591,6 +648,8 @@ pub struct ServerConfig {
     pub fingerprint: String,
     /// 没有固定指纹时，第一次连上这个服务器时记住的证书指纹（还没连上过时没有）
     pub remembered: Option<String>,
+    /// 私有中继的准入密钥；仅返回给本机密码输入框，不写日志。
+    pub relay_token: String,
     /// 编译进程序的地址和指纹（"恢复默认"用）
     pub default_server: String,
     pub default_fingerprint: String,
@@ -609,6 +668,7 @@ pub fn server_config() -> ServerConfig {
         server: now.server,
         fingerprint: now.fingerprint,
         remembered,
+        relay_token: now.relay_token,
         default_server: DEFAULT_SERVER.trim().to_string(),
         default_fingerprint: default_fingerprint(),
     }
@@ -660,12 +720,12 @@ pub fn apply_server(c: &ServerChoice) -> bool {
             pinned = !c.fingerprint.is_empty(),
             "relay server settings changed"
         );
-        *link = new_link(&c.server, &c.fingerprint);
+        *link = new_link(&c.server, &c.fingerprint, &c.relay_token);
         true
     })
 }
 
-/// 写入 `server` 和 `server_fp`。和编译进程序的一样时去掉这一项：之后跟着程序里的走
+/// 写入 `server`、`server_fp` 和 `relay_token`。和编译进程序的一样时去掉这一项：之后跟着程序里的走
 fn put_server(doc: &mut DocumentMut, c: &ServerChoice) {
     if c.server == DEFAULT_SERVER.trim() {
         remove_setting(doc, "server");
@@ -683,6 +743,16 @@ fn put_server(doc: &mut DocumentMut, c: &ServerChoice) {
             server_fp_note,
         );
     }
+    if c.relay_token.is_empty() {
+        remove_setting(doc, "relay_token");
+    } else {
+        put_setting(
+            doc,
+            "relay_token",
+            toml_edit::value(&c.relay_token),
+            relay_token_note,
+        );
+    }
 }
 
 /// `server` 前面的说明（控制台里改的时候加上；模板里只有注释掉的示例）
@@ -698,6 +768,13 @@ fn server_fp_note() -> String {
     tr!(
         "# 中转服务器证书的 SHA-256 指纹，在主窗口的设置 → 服务器里修改时记下。\"\" 表示不固定：第一次连接时记住服务器的证书。删掉这一项就用编译进程序的指纹\n",
         "# SHA-256 fingerprint of the relay server certificate, saved when you change it in the main window's Settings → Server. \"\" means no fixed fingerprint: the server's certificate is remembered on the first connection. Delete this line to use the built-in fingerprint\n"
+    )
+}
+
+fn relay_token_note() -> String {
+    tr!(
+        "# 私有中转服务器的准入密钥（对应服务端的 AIRHAND_RELAY_TOKEN）。这是秘密，不要分享或提交到公开仓库；删掉这一项连接开放服务器\n",
+        "# Access token for a private relay (the server's AIRHAND_RELAY_TOKEN). Keep it secret and out of public repositories; remove this setting for an open relay\n"
     )
 }
 
@@ -915,7 +992,7 @@ fn last() -> MutexGuard<'static, Option<String>> {
 }
 
 /// 按模板（默认配置）生成配置文件的内容。`before` 是文件被删掉之前的内容：
-/// 界面里改的设置和状态接着用——服务器地址和指纹、开机自动启动（Windows）、选过的界面语言、防窥策略、结束远程后锁屏、不自动睡眠、
+/// 界面里改的设置和状态接着用——服务器地址、指纹和准入密钥、开机自动启动（Windows）、选过的界面语言、防窥策略、结束远程后锁屏、不自动睡眠、
 /// 远程控制时暂停隔空投送、本机的控制码、我的设备。只搬值，模板里的说明和顺序不动
 fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     let mut doc: DocumentMut = template().parse()?;
@@ -933,6 +1010,14 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     }
     if let Some(v) = old.get("server_fp").and_then(Item::as_str) {
         put_setting(&mut doc, "server_fp", toml_edit::value(v), server_fp_note);
+    }
+    if let Some(v) = old.get("relay_token").and_then(Item::as_str) {
+        put_setting(
+            &mut doc,
+            "relay_token",
+            toml_edit::value(v),
+            relay_token_note,
+        );
     }
     // Windows 的模板里有；macOS 的模板里没有，之前有的话（已经按默认打开过登录时自动启动）照样加上
     if let Some(on) = old.get("autostart").and_then(Item::as_bool)
@@ -2180,6 +2265,39 @@ mod tests {
         let again = regenerate(Some(&text)).unwrap().to_string();
         assert_eq!(saved_trust(&again, "other:4433"), Some([1; 32]));
         assert!(parse(&again).is_ok());
+    }
+
+    #[test]
+    fn relay_tokens_are_normalized_persisted_and_redacted() {
+        let secret = "test-only-relay-token";
+        let choice = ServerChoice::new(" relay.example.com:4433 ", "")
+            .unwrap()
+            .with_relay_token(&format!("  {secret}  "))
+            .unwrap();
+        assert_eq!(choice.relay_token, secret);
+        assert!(!format!("{choice:?}").contains(secret));
+        assert!(normalize_relay_token("bad\ntoken").is_err());
+        assert!(normalize_relay_token(&"密".repeat(171)).is_err());
+        assert_eq!(normalize_relay_token(&"密".repeat(170)).unwrap().len(), 510);
+
+        let mut doc = DocumentMut::new();
+        put_server(&mut doc, &choice);
+        let saved = doc.to_string();
+        assert_eq!(parse(&saved).unwrap().relay_token, secret);
+        assert!(!format!("{:?}", parse(&saved).unwrap()).contains(secret));
+        let regenerated = regenerate(Some(&saved)).unwrap().to_string();
+        assert_eq!(parse(&regenerated).unwrap().relay_token, secret);
+
+        let cleared = choice.with_relay_token("").unwrap();
+        put_server(&mut doc, &cleared);
+        assert_eq!(parse(&doc.to_string()).unwrap().relay_token, "");
+        assert!(!doc.to_string().contains("relay_token ="));
+        assert_eq!(
+            parse("server = 'relay.example.com:4433'")
+                .unwrap()
+                .relay_token,
+            ""
+        );
     }
 
     #[test]

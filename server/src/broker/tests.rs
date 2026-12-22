@@ -184,6 +184,7 @@ fn test_config(db: Option<std::path::PathBuf>) -> Config {
         new_codes_per_ip: 1000,
         connects_per_minute: 1000,
         file_limit: Some(Config::DEFAULT_FILE_LIMIT),
+        relay_token: None,
     }
 }
 
@@ -290,6 +291,64 @@ async fn a_signal_version_mismatch_cannot_register() {
 }
 
 #[tokio::test]
+async fn relay_token_is_checked_before_any_client_operation() {
+    let (_broker, cfg) = start_cfg(Config {
+        relay_token: Some("correct token".into()),
+        ..test_config(None)
+    })
+    .await;
+
+    for role in [Role::Host, Role::Controller, Role::Observe] {
+        for token in ["", "wrong token"] {
+            let cfg = cfg.clone().with_relay_token(token);
+            let first = match role {
+                Role::Host => Some(ClientMsg::Register {
+                    reclaim: None,
+                    keep: false,
+                    rekey: false,
+                }),
+                Role::Controller => Some(ClientMsg::WatchDevices {
+                    generation: 1,
+                    devices: Vec::new(),
+                }),
+                _ => None,
+            };
+            assert!(matches!(
+                connect_signal(&cfg, role, first.as_ref()).await,
+                Err(Problem::RelayUnauthorized)
+            ));
+        }
+    }
+
+    let cfg = cfg.with_relay_token(" correct token ");
+    let (mut host, id) = register(&cfg, None).await;
+    let mut controller = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    write_msg(
+        &mut controller.send,
+        &ClientMsg::WatchDevices {
+            generation: 7,
+            devices: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        next(&mut controller).await,
+        ServerMsg::DevicePresence(DevicePresence { generation: 7, .. })
+    ));
+    ask(&mut controller, 1, id.code, None).await.unwrap();
+    assert!(matches!(next(&mut host).await, ServerMsg::Incoming { .. }));
+    assert!(connect_signal(&cfg, Role::Observe, None).await.is_ok());
+}
+
+#[tokio::test]
+async fn an_open_relay_ignores_an_unnecessary_token() {
+    let (_broker, cfg) = start().await;
+    let cfg = cfg.with_relay_token("not required by this server");
+    let (_host, _id) = register(&cfg, None).await;
+}
+
+#[tokio::test]
 async fn the_client_reports_the_servers_signal_version() {
     let (endpoint, _) = test_endpoint();
     let cfg = LinkConfig::new(
@@ -315,6 +374,7 @@ async fn the_client_reports_the_servers_signal_version() {
                 version,
                 file_limit: None,
                 observed: None,
+                unauthorized: false,
             },
         )
         .await

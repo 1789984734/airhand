@@ -240,7 +240,7 @@ class TerminalSession(
             when (val s = client.server.value) {
                 is ServerState.Connected -> if (client.handle() != 0L) return null
                 is ServerState.Disconnected -> {
-                    if (!connectedOnce && s.reason.kind in listOf("incompatible", "certMismatch", "failed")) return s.reason
+                    if (!connectedOnce && s.reason.kind in listOf("incompatible", "certMismatch", "relayUnauthorized", "failed")) return s.reason
                     if (SystemClock.elapsedRealtime() - start > limitMs) return s.reason
                 }
                 else -> if (SystemClock.elapsedRealtime() - start > limitMs) return Problem("serverTimeout")

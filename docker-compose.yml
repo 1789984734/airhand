@@ -4,6 +4,7 @@
 #   升级：先备份 data/，再 docker compose pull && docker compose up -d
 #   从源码构建：docker compose up -d --build
 #   固定版本：在本目录的 .env 文件里写 AIRHAND_VERSION=0.4.2（见 docs/deploy.zh-CN.md 的“镜像与升级”）
+#   私有准入密钥：在同一私有 .env 里设置 AIRHAND_RELAY_TOKEN；该文件已被 .gitignore 排除，权限应为 600，禁止提交
 #   Linux 宿主机上先调大 UDP 缓冲区的上限（容器里改不了，见 docs/deploy.zh-CN.md）：
 #     sudo sysctl -w net.core.rmem_max=8388608 net.core.wmem_max=8388608
 # 网页控制台（在浏览器里使用的控制端）见 web/docker-compose.yml
@@ -28,6 +29,8 @@ services:
       # AIRHAND_LISTEN: "0.0.0.0:4433"
       # 自动生成证书时写入的域名/IP（逗号分隔）
       AIRHAND_CERT_NAMES: airhand,localhost
+      # 私有中继的准入密钥；默认空，保持开放。实际值只放本目录的私有 .env，不写进 Compose、日志或公开仓库
+      AIRHAND_RELAY_TOKEN: "${AIRHAND_RELAY_TOKEN:-}"
       # 每台被控端最多允许几个控制端同时连接
       AIRHAND_MAX_SESSIONS: "4"
       # 同一个来源（IPv4 地址 / IPv6 的 /64）最多同时几条连接；很多被控端共用一个出口 IP 时调大

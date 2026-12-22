@@ -91,6 +91,8 @@ data class Settings(
     val route: RoutePolicy = RoutePolicy.AUTO,
     /** 服务器证书指纹，空字符串表示第一次连上时记下服务器的证书（[trustedFp]），之后只认它 */
     val fingerprint: String = BuildConfig.DEFAULT_SERVER_FP,
+    /** 私有中继的准入密钥，空字符串表示开放服务器。只保存在应用私有设置里。 */
+    val relayToken: String = "",
     /** 没有填指纹时，第一次连上服务器时记下的指纹（Rust 的 serverTrust 事件），和记下它时的服务器地址 */
     val trustedServer: String = "",
     val trustedFp: String = "",
@@ -175,10 +177,14 @@ data class Settings(
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
 
+    override fun toString() = "Settings(server='$server', fingerprint='$fingerprint', " +
+        "relayToken=${if (relayToken.isEmpty()) "''" else "'<redacted>'"}, relays=$relays)"
+
     fun toJson(): JSONObject = JSONObject()
         .put("server", server)
         .put("route", route.wire)
         .put("fingerprint", fingerprint)
+        .put("relayToken", relayToken)
         .put("trustedServer", trustedServer)
         .put("trustedFp", trustedFp)
         .put("relays", JSONArray(relays.map { it.toJson() }))
@@ -246,6 +252,7 @@ data class Settings(
                 selectedServer = relays.firstOrNull { it.server == o.optString("selectedServer") }?.server.orEmpty(),
                 route = RoutePolicy.of(o.optStringOrNull("route")),
                 fingerprint = o.optString("fingerprint", d.fingerprint),
+                relayToken = Relay.normalizeToken(o.optString("relayToken", "")).orEmpty(),
                 trustedServer = o.optString("trustedServer", ""),
                 trustedFp = o.optString("trustedFp", ""),
                 deviceName = o.optString("deviceName", ""),
