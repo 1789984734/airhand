@@ -123,8 +123,8 @@ riv-gpu = { path = "../../riv/gpu" }
 ### macOS 说明
 
 - 只要 .app 时用 `npm run tauri build -- --bundles app`；构建的是本机的架构（Apple 芯片是 arm64）
-- 程序只做了临时签名（ad-hoc），没有经过 Apple 公证：下载或隔空投送到别的 Mac 上会打不开（提示“已损坏”或“无法验证”，在访达里右键 → 打开也没用），要先执行一次 `xattr -dr com.apple.quarantine /Applications/Airhand.app`
-- 系统按签名记住授予的权限，而临时签名每次构建都会变：重新构建后要在“系统设置 → 隐私与安全性”里把 Airhand 删掉再重新授权。长期使用的话，在 `client/src-tauri/tauri.macos.conf.json` 里把 `signingIdentity` 换成自己的开发者证书
+- 程序使用固定的自签代码签名证书，没有经过 Apple 公证：下载或隔空投送到别的 Mac 上会打不开（提示“已损坏”或“无法验证”，在访达里右键 → 打开也没用），要先执行一次 `xattr -dr com.apple.quarantine /Applications/Airhand.app`
+- 系统按 designated requirement 记住授予的权限。个人版在 `client/src-tauri/tauri.macos.conf.json` 中固定使用 `Airhand Personal Code Signing`；每次发布保持同一 bundle ID 和证书，避免更新后重新授权。证书有效期到 2027 年 12 月 22 日；换证书会改变 designated requirement，需要重新授权一次
 - 打包时默认开启 Hardened Runtime，权利（entitlements）写在 `client/src-tauri/Entitlements.plist` 里。少了 `com.apple.security.device.audio-input` 的话，系统会直接拒绝麦克风，也不弹授权框
 
 ## Android（APK）
