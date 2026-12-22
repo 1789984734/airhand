@@ -422,7 +422,7 @@ RemoteDesktop v2 授予鼠标权限、每路流都有唯一 `mapping_id` 时，A
 
 **名字**：对方的名字在本机不一定合法（Linux 上可以有 `:`、`?`；Windows 不区分大小写）。放进剪贴板之前按本机的规矩改：不合法的字符换成 `_`，同一个目录里只差大小写的给后一个改名（`a (2).txt`）。改不了的跳过（Windows 上从这个文件夹算起超过 259 个字符的路径）。
 
-**控制端剪贴板的职责**：`crates/airhand-link/src/controller/clipboard.rs` 按同步方式区分调用方，而不是按平台区分。GPUI 通过 `airhand_clipboard::opt_in()` 获得尚未启用的 `ClipboardMode::Local` 和独占句柄。远控窗口的同步开关默认开启；前台窗口收到控制许可和画面后才按开关状态启用句柄，每次启用从当前剪贴板序号开始。网页和移动端使用 `ClipboardMode::Events`，由界面处理本机权限与读写。剪贴板模式不影响视频交付或帧确认。
+**控制端剪贴板的职责**：`crates/airhand-link/src/controller/clipboard.rs` 按同步方式区分调用方，而不是按平台区分。GPUI 通过 `airhand_clipboard::opt_in()` 获得尚未启用的 `ClipboardMode::Local` 和独占句柄。远控窗口的同步开关默认关闭，手动开启后前台窗口收到控制许可和画面时才按开关状态启用句柄，每次启用从当前剪贴板序号开始。网页和移动端使用 `ClipboardMode::Events`，由界面处理本机权限与读写。剪贴板模式不影响视频交付或帧确认。
 
 **各平台怎么放进剪贴板**（对方复制的文件）：
 
