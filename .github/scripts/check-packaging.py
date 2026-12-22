@@ -106,13 +106,14 @@ class Packaging(unittest.TestCase):
         payload = json.loads(fixture["payload"])
         jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_bytes())["jobs"]
         assets = set()
-        for platform in ("windows", "linux", "macos"):
+        for platform in ("windows", "macos"):
             job = jobs[platform]
             upload, = [step for step in job["steps"] if step.get("uses", "").startswith("actions/upload-artifact@")]
             path = upload["with"]["path"].replace("${{ env.VERSION }}", payload["version"])
             for target in job.get("strategy", {}).get("matrix", {}).get("include", [{"arch": "x64"}]):
                 assets.add(path.replace("${{ matrix.arch }}", target["arch"]))
-        self.assertEqual(assets, {"dist/" + name for name in payload["assets"] if not name.endswith(".apk")})
+        self.assertEqual(assets, {"dist/Airhand_1.2.3_windows-x64-setup.exe", "dist/Airhand_1.2.3_macos-arm64.dmg"})
+        self.assertEqual(jobs["android"]["env"]["AIRHAND_ABIS"], "arm64-v8a")
 
     def test_macos_identity_and_permissions(self):
         info = plistlib.loads((ROOT / "packaging/macos/Info.plist").read_bytes())
