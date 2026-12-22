@@ -117,7 +117,7 @@ class Packaging(unittest.TestCase):
 
     def test_macos_identity_and_permissions(self):
         info = plistlib.loads((ROOT / "packaging/macos/Info.plist").read_bytes())
-        self.assertEqual(info["CFBundleIdentifier"], APP_ID)
+        self.assertEqual(info["CFBundleIdentifier"], "app.airhand.client")
         self.assertEqual(info["CFBundleExecutable"], "airhand")
         self.assertTrue((ROOT / "assets/icons" / info["CFBundleIconFile"]).is_file())
         for key in ["ScreenCapture", "AudioCapture", "Microphone", "Camera", "AppleEvents"]:
@@ -154,7 +154,7 @@ esac""")
             self.assertEqual(os.readlink(volume / "Applications"), "/Applications")
             self.assertTrue((root / "dist/Airhand_1.2.3-rc.4_macos-arm64.dmg").is_file())
             signatures = (root / "signatures").read_text()
-            self.assertRegex(signatures, r"--sign - --options runtime --entitlements "
+            self.assertRegex(signatures, r"--sign Airhand Personal Code Signing --options runtime --entitlements "
                                          r"packaging/macos/Entitlements\.plist \S+/volume/Airhand\.app")
             self.assertRegex(signatures, r"--verify --strict .*?/volume/Airhand\.app")
 

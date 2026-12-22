@@ -14,5 +14,8 @@ pub use storage::{
     ensure_private_dir, is_link, lock_directory, read_regular, write_atomic, write_new,
 };
 
+#[cfg(target_os = "macos")]
+pub const DESKTOP_ID: &str = "app.airhand.client";
+#[cfg(not(target_os = "macos"))]
 pub const DESKTOP_ID: &str = "app.airhand.desktop";
 pub const AWDL_ID: &str = "app.airhand.awdl";
