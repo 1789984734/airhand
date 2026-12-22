@@ -68,6 +68,24 @@ impl Local {
             "防窥会隐藏本机桌面，默认停用本机键鼠。禁止使用会立即退出防窥模式。",
             "Hide this desktop and, by default, block local input. Disallowing privacy mode turns it off immediately.",
         ))).child(choices).child(note(hint));
+        #[cfg(target_os = "macos")]
+        if let Some(local_input) = value.local_input
+            && value.policy != Disabled
+        {
+            card = card.child(self.toggle(
+                tr("防窥时允许本机键鼠", "Allow local keyboard and mouse in privacy mode"),
+                tr(
+                    "黑屏和遮挡窗口仍然开启，本机物理键盘、鼠标和触控板可以操作，远程输入不受影响。修改后在下次开启防窥时生效。",
+                    "The displays stay blank and covered while the local physical keyboard, mouse and trackpad work. Remote input is unaffected. Changes apply the next time privacy mode starts.",
+                ),
+                local_input,
+                !self.pending(Field::Privacy),
+                Action::SetPrivacySettings {
+                    change: Change::LocalInput(!local_input),
+                },
+                cx,
+            ));
+        }
         #[cfg(windows)]
         if let Some(saver) = value.saver
             && value.policy != Disabled
