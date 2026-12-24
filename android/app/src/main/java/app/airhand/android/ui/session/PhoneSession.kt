@@ -365,7 +365,7 @@ fun PhoneSession(
                     else ctx.getString(R.string.decoder_fallback, it.label, quality.codec.label)
                 },
                 when {
-                    privacy == PrivacyState.SCREEN_ONLY -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_screen_only)
+                    privacyScreenOnlyPill(privacy, os) -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_screen_only)
                     privacy == PrivacyState.FAILED -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")
                     privacyDeclined && privacy == PrivacyState.NOT_ALLOWED -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_not_allowed)
                     privacyDeclined && privacy == PrivacyState.OFF -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_not_started)
@@ -1374,7 +1374,7 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
         PrivacyState.NOT_ALLOWED -> stringResource(R.string.privacy_not_allowed)
         PrivacyState.STARTING -> stringResource(if (mac) R.string.privacy_starting_mac else R.string.privacy_starting)
         PrivacyState.ON -> stringResource(R.string.privacy_on)
-        PrivacyState.SCREEN_ONLY -> stringResource(R.string.privacy_screen_only)
+        PrivacyState.SCREEN_ONLY -> stringResource(if (mac) R.string.privacy_screen_only_mac else R.string.privacy_screen_only)
         PrivacyState.FAILED -> stringResource(R.string.privacy_failed, detail ?: "—")
         PrivacyState.OFF -> stringResource(if (mac) R.string.privacy_off_mac else R.string.privacy_off)
     }

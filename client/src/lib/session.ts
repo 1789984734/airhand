@@ -937,7 +937,8 @@ export class RemoteSession implements GamepadTarget {
         this.privacyDetail = ev.detail;
         // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
         this.privacyWanted = ev.state === "on" || ev.state === "screenOnly" || ev.state === "starting";
-        this.privacyWarning = (requested && !this.privacyWanted) || ev.state === "screenOnly"
+        const screenOnlyWarn = ev.state === "screenOnly" && this.hostPlatform !== "mac";
+        this.privacyWarning = (requested && !this.privacyWanted) || screenOnlyWarn
           || ev.state === "failed" || (ev.state === "unavailable" && !!ev.detail);
         if (this.privacyWanted) this.setAnnotating(false);
         break;

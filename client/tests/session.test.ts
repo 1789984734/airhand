@@ -2482,6 +2482,30 @@ test("防窥模式：对方说了状态才能开；打开时先显示正在打�
   assert.equal(s.privacyWarning, false);
 });
 
+test("Mac 防窥放行本机键鼠不弹顶部警告，Windows 的 screenOnly 仍警告", async () => {
+  const h = sessionHarness(async () => granted);
+  const s = h.session;
+  await s.start();
+  const hello = (platform: string) => h.event({
+    type: "hello", hostname: "pc", os: platform, version: "1", displays: [], current: 0,
+    shown: [], maxStreams: 1, codecs: ["h264"], platform, touch: false, actions: [],
+  });
+
+  hello("mac");
+  s.setPrivacy(true);
+  h.event({ type: "privacy", state: "screenOnly", detail: null });
+  assert.equal(s.privacyState, "screenOnly");
+  assert.equal(s.privacyWanted, true);
+  assert.equal(s.privacyWarning, false);
+
+  hello("windows");
+  s.setPrivacy(true);
+  h.event({ type: "privacy", state: "screenOnly", detail: null });
+  assert.equal(s.privacyWarning, true);
+  s.dismissNotice();
+  assert.equal(s.privacyWarning, false);
+});
+
 test("防窥策略由对方执行：自动开启只同步状态，失败提示不覆盖其他提示", async () => {
   const h = sessionHarness(async () => granted);
   const s = h.session;

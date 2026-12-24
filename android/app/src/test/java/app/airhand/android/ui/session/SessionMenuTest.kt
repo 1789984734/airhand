@@ -2,6 +2,7 @@ package app.airhand.android.ui.session
 
 import app.airhand.android.controller.RemoteSession.Mode
 import app.airhand.android.core.OsKind
+import app.airhand.android.core.PrivacyState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -36,5 +37,14 @@ class SessionMenuTest {
         assertFalse(SessionTab.KEYS in desktop)
         assertEquals(listOf(SessionPage.GAME, SessionPage.GAMEPADS), desktop[SessionTab.GAME])
         assertTrue(SessionTab.HELP in desktop)
+    }
+
+    @Test
+    fun macScreenOnlyKeepsPrivacyPillOutOfTopNotices() {
+        assertFalse(privacyScreenOnlyPill(null, OsKind.MAC))
+        assertFalse(privacyScreenOnlyPill(PrivacyState.SCREEN_ONLY, OsKind.MAC))
+        assertTrue(privacyScreenOnlyPill(PrivacyState.SCREEN_ONLY, OsKind.WINDOWS))
+        assertFalse(privacyScreenOnlyPill(PrivacyState.ON, OsKind.WINDOWS))
+        assertFalse(privacyScreenOnlyPill(PrivacyState.FAILED, OsKind.MAC))
     }
 }
