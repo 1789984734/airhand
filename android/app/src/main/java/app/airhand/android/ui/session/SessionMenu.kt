@@ -94,6 +94,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.OsKind
+import app.airhand.android.core.PrivacyState
 import app.airhand.android.ui.theme.Brand
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -215,6 +216,9 @@ internal fun sessionPages(mode: RemoteSession.Mode, os: OsKind, displays: Int, g
         add(SessionPage.HELP)
     }
 }.groupBy { it.tab }
+
+internal fun privacyScreenOnlyPill(state: PrivacyState?, os: OsKind): Boolean =
+    state == PrivacyState.SCREEN_ONLY && os != OsKind.MAC
 
 @Composable
 internal fun SessionMenu(
