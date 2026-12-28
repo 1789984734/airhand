@@ -88,19 +88,6 @@ impl Conpty {
                 .map(|file| format!("{:x}", Sha256::digest(file))),
         }
     }
-
-    fn legacy() -> Result<Self> {
-        let old: serde_json::Value = serde_json::from_str(include_str!("../windows/conpty.json"))?;
-        Ok(Self {
-            version: old["version"].as_str().context("legacy version")?.into(),
-            hashes: FILES.map(|name| {
-                old["files"][name]["sha256"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .into()
-            }),
-        })
-    }
 }
 
 pub fn ordinary(path: &Path, directory: bool) -> Result<bool> {
@@ -128,19 +115,18 @@ pub fn conpty_version(dir: &Path) -> Result<Option<String>> {
         ordinary(&dir.join(sub), true)?;
     }
     let manifest = dir.join(MANIFEST);
-    let managed = ordinary(&manifest, false)?;
-    let info = if managed {
+    if !ordinary(&manifest, false)? {
         ensure!(
-            fs::metadata(&manifest)?.len() <= 4096,
-            "invalid ConPTY manifest"
+            !ordinary(&dir.join(FILES[0]), false)?,
+            "missing ConPTY manifest"
         );
-        serde_json::from_slice::<Conpty>(&fs::read(manifest)?)?
-    } else {
-        if !ordinary(&dir.join(FILES[0]), false)? {
-            return Ok(None);
-        }
-        Conpty::legacy()?
-    };
+        return Ok(None);
+    }
+    ensure!(
+        fs::metadata(&manifest)?.len() <= 4096,
+        "invalid ConPTY manifest"
+    );
+    let info: Conpty = serde_json::from_slice(&fs::read(manifest)?)?;
     ensure!(
         info.version.len() <= 48
             && (3..=4).contains(&info.version.split('.').count())
@@ -157,9 +143,7 @@ pub fn conpty_version(dir: &Path) -> Result<Option<String>> {
             format!("{:x}", Sha256::digest(fs::read(&path)?)) == expected,
             "wrong ConPTY file: {name}"
         );
-        if managed {
-            verify_publisher(&path, "Microsoft Corporation")?;
-        }
+        verify_publisher(&path, "Microsoft Corporation")?;
     }
     Ok(Some(info.version))
 }

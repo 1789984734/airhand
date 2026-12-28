@@ -1002,13 +1002,9 @@ impl ControllerService {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
                 let mut view = s.view.lock().unwrap();
-                if !view.confirm(&shown) {
-                    return Ok(());
-                }
-                // A delayed paste must not put pre-switch input after this barrier.
                 let mut held = s.held.lock().unwrap();
-                if let Some(q) = held.as_mut() {
-                    q.clear();
+                if !view.confirm(&shown, held.as_mut()) {
+                    return Ok(());
                 }
                 s.tx.send(ControllerMsg::ViewReady(shown))?;
                 for (i, after) in view.take_missed().into_iter().enumerate() {
@@ -1045,6 +1041,9 @@ impl ControllerService {
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
                 // 切入立即停止，切出必须等被控端确认。
                 if on {
+                    if let Some(q) = s.held.lock().unwrap().as_mut() {
+                        q.clear();
+                    }
                     s.tx.set_view_only(true);
                     s.files.set_paused(true);
                     s.mic.on.store(false, Ordering::Relaxed);

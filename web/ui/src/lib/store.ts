@@ -300,7 +300,7 @@ export function observeServer() {
 
 export const store = {
   /** 不参与渲染。用对象身份取消尚在加载终端模块或等待握手的连接。 */
-  opening: null as { session?: Session } | null,
+  opening: null as { target: SessionRequest; session?: Session } | null,
   get: () => state,
   subscribe: (fn: () => void) => {
     listeners.add(fn);

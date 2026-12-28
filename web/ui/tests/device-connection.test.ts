@@ -52,7 +52,7 @@ function harness() {
   const actions = loadModule("actions", {
     ...state, ...presets, api, devices, bestCodec, RemoteSession, loadTerminal: async () => ({ TerminalSession }),
     toProblem: (e: unknown) => e, extensionResolution, followsScreen, lanTarget, requestsPairing, validPairing, localScreen: async () => extension,
-  }, "openDevice", "connectManual", "cancelConnect", "retryDevice", "openRemoteApp", "setDeviceQuality");
+  }, "openDevice", "connectManual", "cancelConnect", "retryDevice", "openRemoteApp", "setDeviceQuality", "forgetDevice", "restoreDevice");
   const { store } = state;
   store.setApp({ server: a.server });
   store.get().relay.status = { state: "connected" };
@@ -61,6 +61,30 @@ function harness() {
   store.patchDraft(manual);
   return { ...actions, store, api, calls, observeServer: state.observeServer };
 }
+
+test("forget disconnects only the matching target and fences late grant, retry and undo", async () => {
+  const h = harness();
+  for (const mode of ["terminal", "desktop"]) {
+    const opening = h.openDevice(a, mode);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    h.calls.at(-1).result.resolve();
+    await opening;
+  }
+  const pending = h.openDevice(a, "application");
+  h.forgetDevice(a);
+  h.calls.at(-1).result.resolve();
+  await pending;
+  assert.equal(h.store.get().sessions.length, 0);
+  for (const s of h.calls) {
+    assert.equal(s.state, "closed");
+    s.onConnected?.(s);
+  }
+  assert.deepEqual([...h.store.get().devices], [b]);
+  const replacement = { ...a, hostKey: "new" };
+  h.store.setDevices([replacement, b]);
+  h.restoreDevice(a);
+  assert.equal(h.store.get().devices[0], replacement);
+});
 
 test("LAN-only consoles clear stale code and pairing inputs; replacement sockets revoke old targets", async () => {
   const h = harness();

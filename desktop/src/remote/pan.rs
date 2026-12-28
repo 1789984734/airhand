@@ -129,7 +129,7 @@ impl Remote {
             && !self.settings.video_paused
             && !self.locked()
             && !self.annotation.active()
-            && !self.dock.has_popup()
+            && !self.blocking_panel()
             && !self.dock.blocks(position)
     }
 

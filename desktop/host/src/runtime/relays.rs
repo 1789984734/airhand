@@ -169,6 +169,7 @@ enum Access {
 struct Registration {
     gate: Arc<DesktopGate>,
     task: OwnedTask<()>,
+    retry: Option<tokio::task::JoinHandle<()>>,
     commands: mpsc::UnboundedSender<HostCmd>,
     drained: oneshot::Receiver<()>,
 }
@@ -255,6 +256,7 @@ impl Slot {
         self.registration = Some(Registration {
             gate,
             task,
+            retry: None,
             commands,
             drained,
         });
@@ -278,6 +280,13 @@ impl Slot {
         // blocking saves can still be running. Drain them before reusing an
         // address, especially if the new record has a different identity.
         let _ = registration.drained.await;
+        if let Some(retry) = registration.retry {
+            let _ = retry.await;
+        }
+        if registration.gate.needs_save() {
+            let gate = registration.gate;
+            let _ = tokio::task::spawn_blocking(move || gate.retry_save()).await;
+        }
         terminal::host().kill_relay(server);
         hub.send_modify(|s| {
             s.host.controllers.retain(|c| c.relay != server);
@@ -354,6 +363,8 @@ async fn run(
         slots.insert(slot.endpoint.namespace().to_owned(), slot);
     }
     let mut hosting = None;
+    let mut retry = tokio::time::interval(std::time::Duration::from_secs(5));
+    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         let active = startup == Startup::Desktop
             && (lan.registration.is_some() || slots.values().any(|s| s.registration.is_some()));
@@ -361,6 +372,18 @@ async fn run(
             hosting = active.then(power::hosting);
         }
         tokio::select! {
+            _ = retry.tick() => {
+                for slot in slots.values_mut().chain(std::iter::once(&mut lan)) {
+                    if let Some(reg) = &mut slot.registration
+                        && reg.gate.needs_save()
+                        && reg.retry.as_ref().is_none_or(|task| task.is_finished())
+                    {
+                        // Do not block other registrations or queue duplicate retries.
+                        let gate = reg.gate.clone();
+                        reg.retry = Some(tokio::task::spawn_blocking(move || gate.retry_save()));
+                    }
+                }
+            }
             Ok(()) = changes.changed() => {
                 let list = terms.list();
                 hub.send_if_modified(|s| {

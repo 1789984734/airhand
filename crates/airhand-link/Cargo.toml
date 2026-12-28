@@ -78,3 +78,7 @@ serde_json = "1"
 name = "protocol"
 path = "tests/protocol.rs"
 required-features = ["client"]
+
+[[example]]
+name = "check_release_relay"
+required-features = ["client"]

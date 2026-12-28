@@ -10,6 +10,7 @@
     <string name="clear">Clear</string>
     <string name="back">Back</string>
     <string name="retry">Retry now</string>
+    <string name="storage_unsaved">Changes not saved. Restarting may restore removed devices or access. Check storage space. Retrying automatically.</string>
     <string name="undo">Undo</string>
     <string name="copy">Copy</string>
     <string name="copied">Copied</string>
@@ -57,7 +58,7 @@
     <string name="lan_invalid_address">Enter a private IPv4 or IPv6 ULA address and UDP port, e.g. 192.168.1.2:4434 or [fd00::1]:4434.</string>
     <string name="lan_copy_address">Copy address</string>
     <string name="lan_paste_address">Paste address</string>
-    <string name="lan_delete_text">Remove “%1$s” and its saved LAN identity? You’ll need its address to connect again.</string>
+    <string name="lan_delete_text">Disconnect all sessions for “%1$s” and remove its saved LAN identity? You’ll need its address to connect again.</string>
     <string name="lan_scan">Scan QR</string>
     <string name="lan_scan_prompt">Scan the Airhand LAN QR code on the other device</string>
     <string name="lan_invalid_qr">Not a valid Airhand LAN QR code. Scan the code shown on the other device.</string>
@@ -124,7 +125,7 @@
     <string name="device_auto_host_mute">Mute host speakers when connecting</string>
     <string name="copy_code">Copy control code</string>
     <string name="device_delete_title">Remove device?</string>
-    <string name="device_delete_text">Remove “%1$s” from My devices. You\'ll need its control code to connect again.</string>
+    <string name="device_delete_text">Disconnect all sessions for “%1$s” and remove it from My devices? You’ll need its control code to connect again.</string>
     <string name="device_deleted">Removed</string>
     <string name="action_restart">Restart</string>
     <string name="action_shutdown">Shut down</string>
@@ -344,7 +345,7 @@
     <string name="settings_data">Data</string>
     <string name="clear_devices">Clear saved devices</string>
     <string name="clear_devices_desc">%1$d saved</string>
-    <string name="clear_devices_confirm">Remove saved LAN devices and devices from all relays, including relays you removed?</string>
+    <string name="clear_devices_confirm">Disconnect all outgoing sessions and remove saved LAN devices and devices from all relays, including relays you removed?</string>
     <string name="data_note">All data (settings, saved devices, sharing codes, crash log) stays in the app\'s private folder. It is never backed up elsewhere and is deleted when you uninstall the app.</string>
     <string name="settings_about">About</string>
     <string name="version">Version</string>

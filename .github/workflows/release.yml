@@ -78,7 +78,7 @@ jobs:
   prepare:
     name: Prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     outputs:
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
@@ -89,10 +89,34 @@ jobs:
         with:
           node-version: 24
 
+      - name: Check signing configuration
+        env:
+          HAS_UPDATE_PRIVATE_KEY: ${{ secrets.AIRHAND_UPDATE_PRIVATE_KEY != '' }}
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+          HAS_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+          HAS_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          if [[ ( -n "$AIRHAND_UPDATE_PUBLIC_KEY" && "$HAS_UPDATE_PRIVATE_KEY" != true ) ||
+                ( -z "$AIRHAND_UPDATE_PUBLIC_KEY" && "$HAS_UPDATE_PRIVATE_KEY" == true ) ]]; then
+            echo "::error::Set both AIRHAND_UPDATE_PUBLIC_KEY and AIRHAND_UPDATE_PRIVATE_KEY, or neither"
+            exit 1
+          fi
+          if [[ "$HAS_KEYSTORE" != "$HAS_ALIAS" || "$HAS_KEYSTORE" != "$HAS_PASSWORD" ||
+                ( "$HAS_KEY_PASSWORD" == true && "$HAS_KEYSTORE" != true ) ]]; then
+            echo "::error::Set ANDROID_KEYSTORE_BASE64, ANDROID_KEY_ALIAS and ANDROID_KEYSTORE_PASSWORD together"
+            exit 1
+          fi
+
       - name: Check signing and versioning
         run: |
           node .github/scripts/sign-update.mjs check
           node --test .github/scripts/*.test.mjs
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+
+      - name: Validate shipped relay defaults using the client parsers
+        run: cargo run --locked -p airhand-link --example check_release_relay
 
       - name: Parse tag, check variables
         id: meta
@@ -106,17 +130,6 @@ jobs:
           version="${tag#v}"
           base="${BASH_REMATCH[1]}"
           if [ -n "${BASH_REMATCH[2]}" ]; then prerelease=true; else prerelease=false; fi
-
-          if [ -z "$AIRHAND_SERVER" ]; then
-            echo "::error::Repository variable AIRHAND_SERVER is not set (Settings → Secrets and variables → Actions → Variables)"
-            exit 1
-          fi
-          # 与客户端编译时的检查相同：64 位十六进制，允许 ':' 和空白
-          fp_digits="$(printf '%s' "$AIRHAND_SERVER_FP" | tr -d ' :\t\r\n')"
-          if [[ ! "$fp_digits" =~ ^[0-9A-Fa-f]{64}$ ]]; then
-            echo "::error::Repository variable AIRHAND_SERVER_FP must be the server certificate's SHA-256 fingerprint (64 hex digits)"
-            exit 1
-          fi
 
           src="$(node .github/scripts/set-version.mjs --print)"
           if [ "$src" != "$version" ] && [ "$src" != "$base" ]; then
@@ -632,6 +645,13 @@ jobs:
           v="$VERSION"
           url="https://github.com/$GH_REPO/releases/download/$TAG"
           link() { echo "[$1]($url/$1)"; }
+          if [[ "$v" == 0.6.0-rc.* ]]; then
+            install_zh="**全新安装测试**：请在独立环境中使用同版本客户端和服务端。不支持旧客户端互通或旧配置迁移。"
+            install_en="**Fresh installs only**: test matching clients and servers in a separate environment. Older clients and configuration migration are not supported."
+          else
+            install_zh="**桌面版**：请直接安装新版，不用先卸载。"
+            install_en="**Desktop**: install over the existing app."
+          fi
           if [[ "$APK_SIGNING" == keystore ]]; then
             android_zh="只有新旧 APK 的签名密钥相同才能覆盖升级。"
             android_en="In-place upgrades require the same signing key as the installed APK."
@@ -642,9 +662,9 @@ jobs:
           cat > notes.md <<EOF
           ## Downloads
 
-          **桌面版**：请直接安装新版，不用先卸载。**Android**：${android_zh}卸载会删除应用数据。
+          ${install_zh}**Android**：${android_zh}卸载会删除应用数据。
 
-          **Desktop**: install over the existing app. **Android**: $android_en Uninstalling deletes app data.
+          $install_en **Android**: $android_en Uninstalling deletes app data.
 
           | Platform | File |
           |---|---|
@@ -663,7 +683,7 @@ jobs:
           - **Android TV / Google TV**: the same APK; sideload it (e.g. \`adb install\`) and it shows up in the TV's launcher. View only, operated entirely with the remote
           - **Linux**: \`sudo apt install ./Airhand_${v}_linux-x64.deb\` (pulls in graphics, audio and GStreamer dependencies)
           - **iOS**: the IPA has no real signature; re-sign it (Sideloadly, AltStore or your own certificate) before installing
-          - **Relay server**: stop the service, replace the executable in place and restart. Keep the adjacent \`data/\` directory and any custom paths unchanged. Linux builds need glibc 2.31+.
+          - **Relay server**: data defaults to the adjacent \`data/\` directory. Linux builds need glibc 2.31+.
           - Checksums: $(link SHA256SUMS.txt)
 
           ## Docker images

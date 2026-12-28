@@ -389,7 +389,8 @@ class RemoteSession(
 
     /** 会话开始（对方同意了，或者不需要同意） */
     private fun onHello() {
-        app.devices.connected(server, code, grantName, grantOs, resume, hostKey)
+        app.devices.connected(server, code, grantName, grantOs, resume, hostKey) { !closed }
+        if (closed) return
         _phase.value = Phase.Live
     }
 

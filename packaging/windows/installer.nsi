@@ -183,6 +183,11 @@ Function SetMode
         ${GetParameters} $0
         ClearErrors
         StrCpy $0 "/AllUsers /AHReturn $0"
+        ; NSIS consumes the final /D= before GetParameters sees it.
+        ${If} $AirhandExisting == ""
+        ${AndIf} $RequestedDir != ""
+          StrCpy $0 "$0 /D=$RequestedDir"
+        ${EndIf}
         HideWindow
         !insertmacro WaitForSetup "runas"
         ${IfNot} ${Errors}

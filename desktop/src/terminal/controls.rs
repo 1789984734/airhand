@@ -15,6 +15,7 @@ use crate::ui::{TEXT, row, session_material, shade, tr};
 
 const MIN_FONT: u8 = 8;
 const MAX_FONT: u8 = 28;
+const PAGE_SIZE: usize = 8;
 
 #[cfg(test)]
 mod tests;
@@ -31,6 +32,7 @@ enum Op {
     Larger,
     Reset,
     Resume(usize),
+    Page(usize),
     New,
     RequestEnd,
     Cancel,
@@ -53,6 +55,13 @@ impl Terminal {
             Op::Smaller => self.font_size = (self.font_size - 1).max(MIN_FONT),
             Op::Larger => self.font_size = (self.font_size + 1).min(MAX_FONT),
             Op::Reset => self.font_size = DEFAULT_FONT,
+            Op::Page(start) => {
+                if let Phase::Choosing(choices) = &self.phase
+                    && start < choices.len()
+                {
+                    self.choice_start = start;
+                }
+            }
             Op::Resume(index) => {
                 let Phase::Choosing(choices) = &self.phase else {
                     return None;
@@ -117,13 +126,18 @@ impl Terminal {
             "0" | "numpad0" if primary && !m.shift => Op::Reset,
             "e" | "E" if primary && m.shift => Op::RequestEnd,
             "n" | "N" if primary && m.shift && matches!(self.phase, Phase::Stopped) => Op::New,
-            key if matches!(self.phase, Phase::Choosing(_)) && !m.modified() => {
-                if key == "n" {
-                    Op::New
-                } else {
-                    Op::Resume(key.parse::<usize>().ok()?.checked_sub(1)?)
+            key if matches!(self.phase, Phase::Choosing(_)) && !m.modified() => match key {
+                "n" => Op::New,
+                "pageup" => Op::Page(self.choice_start.saturating_sub(PAGE_SIZE)),
+                "pagedown" => Op::Page(self.choice_start + PAGE_SIZE),
+                _ => {
+                    let index = key.parse::<usize>().ok()?.checked_sub(1)?;
+                    if index >= PAGE_SIZE {
+                        return None;
+                    }
+                    Op::Resume(self.choice_start + index)
                 }
-            }
+            },
             _ => return None,
         };
         Some(Control {
@@ -192,17 +206,34 @@ impl Terminal {
         let new = tr("新建终端", "New shell");
         if let Phase::Choosing(choices) = &self.phase {
             bar = bar.flex_wrap().child(tr("接回终端", "Resume shell"));
-            for (index, choice) in choices.iter().enumerate() {
+            let start = self.choice_start;
+            if start > 0 {
+                bar = bar.child(button(
+                    "terminal-prev".into(),
+                    Op::Page(start - PAGE_SIZE),
+                    tr("上一页", "Previous"),
+                    "PageUp",
+                ));
+            }
+            for (index, choice) in choices.iter().skip(start).take(PAGE_SIZE).enumerate() {
                 let key = (index + 1).to_string();
                 bar = bar.child(
                     button(
                         ("terminal-resume", index).into(),
-                        Op::Resume(index),
+                        Op::Resume(start + index),
                         &format!("{} #{}", tr("接回终端", "Resume shell"), choice.number),
                         &key,
                     )
                     .label(format!("[{key}] #{}", choice.number)),
                 );
+            }
+            if start + PAGE_SIZE < choices.len() {
+                bar = bar.child(button(
+                    "terminal-next".into(),
+                    Op::Page(start + PAGE_SIZE),
+                    tr("下一页", "Next"),
+                    "PageDown",
+                ));
             }
             return bar.child(
                 button("terminal-new".into(), Op::New, new, "N").label(format!("[N] {new}")),

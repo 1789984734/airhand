@@ -9,6 +9,7 @@
     <string name="clear">清除</string>
     <string name="back">返回</string>
     <string name="retry">立即重试</string>
+    <string name="storage_unsaved">更改未保存，重启可能恢复已删除的设备或授权。请检查存储空间，正在自动重试。</string>
     <string name="undo">撤销</string>
     <string name="copy">复制</string>
     <string name="copied">已复制</string>
@@ -56,7 +57,7 @@
     <string name="lan_invalid_address">请输入私有 IPv4 或 IPv6 ULA 地址和 UDP 端口，例如 192.168.1.2:4434 或 [fd00::1]:4434。</string>
     <string name="lan_copy_address">复制地址</string>
     <string name="lan_paste_address">粘贴地址</string>
-    <string name="lan_delete_text">删除“%1$s”和已记住的局域网设备身份？下次连接时需要重新输入地址。</string>
+    <string name="lan_delete_text">断开与“%1$s”的所有会话并删除已记住的局域网设备身份？下次连接时需要重新输入地址。</string>
     <string name="lan_scan">扫码连接</string>
     <string name="lan_scan_prompt">请扫描对方 Airhand 显示的局域网二维码</string>
     <string name="lan_invalid_qr">这不是有效的 Airhand 局域网二维码，请扫描对方显示的二维码。</string>
@@ -122,7 +123,7 @@
     <string name="device_auto_host_mute">连接时自动静音被控端</string>
     <string name="copy_code">复制控制码</string>
     <string name="device_delete_title">删除设备？</string>
-    <string name="device_delete_text">从“我的设备”里删除“%1$s”。之后需要重新输入控制码才能连接。</string>
+    <string name="device_delete_text">断开与“%1$s”的所有会话并从“我的设备”里删除？之后需要重新输入控制码才能连接。</string>
     <string name="device_deleted">已删除</string>
     <string name="action_restart">重启</string>
     <string name="action_shutdown">关机</string>
@@ -335,7 +336,7 @@
     <string name="settings_data">数据</string>
     <string name="clear_devices">清除已保存的设备</string>
     <string name="clear_devices_desc">共 %1$d 台</string>
-    <string name="clear_devices_confirm">将清除局域网和所有中转服务器上的已保存设备，包括已移除的服务器。</string>
+    <string name="clear_devices_confirm">将断开到其他设备的所有会话，并清除局域网和所有中转服务器上的已保存设备，包括已移除的服务器。</string>
     <string name="data_note">所有数据（设置、保存的设备、各服务器上的共享凭据、崩溃日志）只保存在本应用的私有目录里，不会备份到其他地方，卸载应用时一并删除。</string>
     <string name="settings_about">关于</string>
     <string name="version">版本</string>

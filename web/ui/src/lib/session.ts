@@ -661,6 +661,10 @@ export class RemoteSession implements GamepadTarget {
     if (audio) this.audio.enable();
     this.applySyncState();
     this.syncAudio();
+    // On reconnect the tab can stay focused. Capabilities delivered before
+    // the grant could not acquire either device without a session id.
+    this.syncMic();
+    this.syncGamepads();
     // 静音能力可能比 connect 的返回值先到，拿到 sid 才能恢复请求。
     if (this.hostMute === false && this.hostMuteWanted) this.setHostMute(true);
     this.syncVirtualDisplay();

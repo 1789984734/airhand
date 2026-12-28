@@ -58,6 +58,20 @@ class Packaging(unittest.TestCase):
             subprocess.run(["bash", "-n", path], cwd=ROOT, check=True)
         subprocess.run(["sh", "-n", "packaging/linux/prerm"], cwd=ROOT, check=True)
 
+    def test_signing_preflight_rejects_partial_configuration(self):
+        jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_bytes())["jobs"]
+        check, = [s for s in jobs["prepare"]["steps"] if s.get("name") == "Check signing configuration"]
+        for mask in range(64):
+            public, private, store, alias, password, key_password = [bool(mask & (1 << n)) for n in range(6)]
+            valid = public == private and store == alias == password and (not key_password or store)
+            env = {"AIRHAND_UPDATE_PUBLIC_KEY": "public" if public else "",
+                   "HAS_UPDATE_PRIVATE_KEY": str(private).lower(), "HAS_KEYSTORE": str(store).lower(),
+                   "HAS_ALIAS": str(alias).lower(), "HAS_PASSWORD": str(password).lower(),
+                   "HAS_KEY_PASSWORD": str(key_password).lower()}
+            with self.subTest(env=env):
+                result = subprocess.run(["bash", "-eu", "-c", check["run"]], env=env, stdout=subprocess.DEVNULL)
+                self.assertEqual(result.returncode, 0 if valid else 1)
+
     def test_release_upgrade_notes_match_android_signing(self):
         jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_bytes())["jobs"]
         android = jobs["android"]
@@ -79,6 +93,13 @@ class Packaging(unittest.TestCase):
                 text = (Path(temp) / "notes.md").read_text(encoding="utf-8")
                 self.assertIn(expected, text)
                 self.assertIn("Uninstalling deletes app data", text)
+                env.update(VERSION="0.6.0-rc.1", TAG="v0.6.0-rc.1")
+                subprocess.run(["bash", "-eu", "-c", notes["run"]], cwd=temp, env=env, check=True,
+                               stdout=subprocess.DEVNULL)
+                rc = (Path(temp) / "notes.md").read_text(encoding="utf-8")
+                self.assertIn("Fresh installs only", rc)
+                self.assertNotIn("install over the existing app", rc)
+                self.assertIn(expected, rc)
 
     def test_artifacts_match_signed_update_fixture(self):
         fixture = json.loads((ROOT / ".github/scripts/test-update.json").read_bytes())

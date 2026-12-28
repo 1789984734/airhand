@@ -319,6 +319,15 @@ impl Local {
 
     pub(super) fn codes(&self, cx: &mut Context<Self>) -> Div {
         let mut cards = column().gap_4().child(self.lan_card(cx));
+        for relay in self.state.lan_access.iter().chain(&self.state.relays) {
+            if relay.pairing_unsaved {
+                cards = cards.child(note(format!("{} · {}",
+                    endpoint_name(relay.choice.namespace()),
+                    tr("配对更改只在本次运行中生效，重启可能恢复旧授权。请检查磁盘空间和权限，正在自动重试保存。",
+                       "Pairing changes are in memory only. Restarting may restore old access. Check disk space and permissions. Retrying automatically.")
+                )).text_color(cx.theme().danger));
+            }
+        }
         if self.state.relays.is_empty() {
             return cards.child(note(tr(
                 "尚未通过服务器共享本机。点击「管理服务器」可为每台服务器单独开启共享。",

@@ -121,6 +121,7 @@ pub struct RelayStatus {
     pub pairing_locked: bool,
     /// 配对过的控制端有几个
     pub paired: usize,
+    pub pairing_unsaved: bool,
 }
 
 impl RelayStatus {
@@ -132,6 +133,7 @@ impl RelayStatus {
             pairing: None,
             pairing_locked: false,
             paired: 0,
+            pairing_unsaved: false,
         }
     }
 
@@ -168,6 +170,7 @@ pub struct LanStatus {
     pub pairing: Option<String>,
     pub pairing_locked: bool,
     pub paired: usize,
+    pub pairing_unsaved: bool,
 }
 
 impl Default for LanStatus {
@@ -185,6 +188,7 @@ impl LanStatus {
             pairing: None,
             pairing_locked: false,
             paired: 0,
+            pairing_unsaved: false,
         }
     }
 
@@ -307,6 +311,7 @@ pub struct RelayView {
     pub pairing: Option<String>,
     pub pairing_locked: bool,
     pub paired: usize,
+    pub pairing_unsaved: bool,
 }
 
 impl RelayView {
@@ -318,6 +323,7 @@ impl RelayView {
             pairing: r.pairing_code().map(str::to_owned),
             pairing_locked: r.pairing_locked,
             paired: r.paired,
+            pairing_unsaved: r.pairing_unsaved,
         }
     }
 
@@ -329,6 +335,7 @@ impl RelayView {
             pairing: lan.pairing_code().map(str::to_owned),
             pairing_locked: lan.pairing_locked,
             paired: lan.paired,
+            pairing_unsaved: lan.pairing_unsaved,
         }
     }
 

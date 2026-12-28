@@ -513,6 +513,11 @@ impl ClipSync {
             .map(RemoteOffer::key)
     }
 
+    /// Only publish asynchronously prepared files for the exact copy we read.
+    pub fn current_copy(&self) -> Option<u32> {
+        (!self.rebase && !writer().busy() && self.last_seq == sequence()).then_some(self.last_seq)
+    }
+
     /// 本机剪贴板有新内容（文本、图片或复制的文件，且不是对端刚写入的）时返回它。
     pub fn poll(&mut self) -> Option<Clip> {
         // 写入过程中不读取中间状态，否则 A、B 连续更新时会把短暂的 A 当成本机变化回传。

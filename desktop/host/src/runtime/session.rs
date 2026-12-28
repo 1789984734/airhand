@@ -313,6 +313,7 @@ struct Desktop {
     /// 从同意控制时起同步，不把等待授权时复制的东西发出去。纯 Wayland 没有 X11 剪贴板。
     clip: Option<ClipSync>,
     clip_tick: Interval,
+    copies: CopyJobs,
     /// 剪贴板里的文件（见 `airhand_link::files`）。
     files: Option<airhand_link::files::Files>,
     permission_tick: Interval,
@@ -393,9 +394,50 @@ impl Mic {
     }
 }
 
+type Provider = Arc<dyn airhand_link::files::Provider>;
+
+// At most one slow filesystem/IPC read and one replacement. Never await a
+// network share inside Platform::event: kick and mode changes must stay live.
+#[derive(Default)]
+struct CopyJobs {
+    jobs: tokio::task::JoinSet<Option<Provider>>,
+    current: Option<u32>,
+    pending: Option<Vec<std::path::PathBuf>>,
+}
+
+impl CopyJobs {
+    fn cancel(&mut self) {
+        self.current = None;
+        self.pending = None;
+    }
+
+    fn prepare(&mut self, seq: u32, paths: Vec<std::path::PathBuf>) {
+        self.current = Some(seq);
+        if self.jobs.is_empty() {
+            self.jobs.spawn(super::clip_provider(paths));
+        } else {
+            self.pending = Some(paths);
+        }
+    }
+
+    fn complete(&mut self, seq: Option<u32>) -> bool {
+        if seq.is_none() || self.current != seq {
+            self.cancel();
+            return false;
+        }
+        if let Some(paths) = self.pending.take() {
+            self.jobs.spawn(super::clip_provider(paths));
+            return false;
+        }
+        self.current = None;
+        true
+    }
+}
+
 /// 会话开始之后定时要做的事
 enum Tick {
     Clipboard,
+    Prepared(Option<Provider>),
     /// 声音采集打不开（`Some`）/ 恢复了
     Audio(Option<String>),
     HostMute(bool),
@@ -465,6 +507,12 @@ impl Bindings {
             self.ready = true;
         }
     }
+
+    fn filter_input(&self, events: &mut Vec<InputEvent>) {
+        if !self.ready {
+            events.retain(InputEvent::independent_of_view);
+        }
+    }
 }
 
 impl Desktop {
@@ -508,6 +556,7 @@ impl Desktop {
             host_mute: None,
             clip: None,
             clip_tick: ticker(clipboard::POLL),
+            copies: CopyJobs::default(),
             files: senders.files,
             permission_tick: ticker(PERMISSION_CHECK),
             display_tick: ticker(DISPLAY_CHECK),
@@ -755,6 +804,7 @@ impl Desktop {
     }
 
     fn enable_input(&mut self, injector: InjectorThread) {
+        self.copies.cancel();
         self.injector = Some(injector);
         #[cfg(target_os = "linux")]
         if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
@@ -897,6 +947,7 @@ impl Desktop {
             self.injector = None;
             self.sync_annotations(false)?;
             self.clip = None;
+            self.copies.cancel();
             self.host_mute = None;
             self.mic.wanted = false;
             self.camera = None;
@@ -1182,9 +1233,6 @@ impl Platform for Desktop {
             }
             Request::View(_) | Request::Privacy(_) if self.extension.is_some() => {}
             Request::ViewReady(shown) => self.bindings.confirm(&shown),
-            // The controller's input still describes the old desktop until
-            // its ordered acknowledgement of this exact assignment.
-            Request::Input(_) if !self.bindings.ready => {}
             // 只有 ScreenCast 的会话只能看，手柄和麦克风也不能用来操作本机。
             Request::Input(_) | Request::Mic(_) if self.injector.is_none() => {}
             Request::Camera(_) | Request::CameraFrame { .. }
@@ -1208,6 +1256,7 @@ impl Platform for Desktop {
             // 晚到太久的输入已经换成了"释放所有按键"。交给注入线程就返回：在这里等它注入完的话，
             // 这期间 Pong、画面的确认、本机用户的断开都处理不了（见 input::thread）
             Request::Input(mut events) => {
+                self.bindings.filter_input(&mut events);
                 // 手柄不经过注入线程（那里可能正慢慢地输入一长段文字），直接交给虚拟手柄；"释放所有按键"两边都要
                 if gamepad::involves_gamepads(&events) {
                     self.gamepads.handle(&events);
@@ -1249,12 +1298,16 @@ impl Platform for Desktop {
             }
             Request::Clipboard(text) => {
                 if let Some(clip) = &self.clip {
+                    self.copies.cancel();
                     clip.apply(text);
                 }
             }
             // 控制端复制了文件：放进本机剪贴板，粘贴时才取（见 crate::clipfiles）
             Request::ClipboardFiles(offer) => match &self.clip {
-                Some(clip) => clip.apply_files(offer),
+                Some(clip) => {
+                    self.copies.cancel();
+                    clip.apply_files(offer);
+                }
                 None => offer.ready(),
             },
             Request::Audio(enabled) => {
@@ -1354,6 +1407,8 @@ impl Platform for Desktop {
         tokio::select! {
             event = sharing => event,
             _ = self.clip_tick.tick(), if self.clip.is_some() => Tick::Clipboard,
+            Some(result) = self.copies.jobs.join_next(), if !self.copies.jobs.is_empty() =>
+                Tick::Prepared(result.ok().flatten()),
             // 声音采集打不开 / 恢复了（只在控制端开着声音时）
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
             muted = audio::mute::Lease::changed(&mut self.host_mute) => Tick::HostMute(muted),
@@ -1402,9 +1457,19 @@ impl Platform for Desktop {
                     self.out.send(&notice(Notice::Wayland))?;
                 }
             },
+            Tick::Prepared(provider) => {
+                let seq = self.clip.as_ref().and_then(ClipSync::current_copy);
+                if self.copies.complete(seq)
+                    && !self.view_only
+                    && let (Some(files), Some(provider)) = (&self.files, provider)
+                {
+                    files.offer(provider);
+                }
+            }
             Tick::Clipboard => match self.clip.as_mut().and_then(ClipSync::poll) {
                 // 走大块通道：1 MiB 的剪贴板不挡控制消息。网络慢、前面排满了就丢掉这一次
                 Some(Clip::Text(text)) => {
+                    self.copies.cancel();
                     if let Some(f) = &self.files {
                         f.withdraw();
                     }
@@ -1413,16 +1478,18 @@ impl Platform for Desktop {
                     }
                 }
                 Some(Clip::Image { png, .. }) => {
+                    self.copies.cancel();
                     if let Some(f) = &self.files {
                         f.offer_image(png);
                     }
                 }
                 // 本机复制了文件：只发清单，控制端粘贴时才来取。
                 Some(Clip::Files(paths)) => {
-                    if let Some(f) = self.files.clone()
-                        && let Some(provider) = super::clip_provider(paths).await
+                    self.copies.cancel();
+                    if self.files.is_some()
+                        && let Some(seq) = self.clip.as_ref().and_then(ClipSync::current_copy)
                     {
-                        f.offer(provider);
+                        self.copies.prepare(seq, paths);
                     }
                 }
                 None => {}
@@ -1557,6 +1624,28 @@ impl Platform for Desktop {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn slow_copy_is_superseded_and_cannot_publish_after_revocation() {
+        let mut copies = CopyJobs::default();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        copies.jobs.spawn(async {
+            wait.await.unwrap();
+            None
+        });
+        for seq in 1..=10 {
+            copies.prepare(seq, Vec::new());
+        }
+        assert_eq!(copies.jobs.len(), 1);
+        assert_eq!(copies.current, Some(10));
+        copies.cancel(); // switching to view only
+        release.send(()).unwrap();
+        copies.jobs.join_next().await.unwrap().unwrap();
+        assert!(!copies.complete(Some(10)));
+        assert!(copies.jobs.is_empty());
+        copies.current = Some(11);
+        assert!(!copies.complete(Some(12))); // newer OS copy, not yet polled
+    }
+
     fn d(index: u8, name: &str, x: i32, w: u32, h: u32) -> DisplayInfo {
         DisplayInfo {
             index,
@@ -1586,6 +1675,19 @@ mod tests {
         assert!(map.assign(&displays, &view(&[0])));
         map.confirm(&first);
         assert!(!map.ready);
+        let mut events = vec![
+            InputEvent::MouseDelta { dx: 10, dy: 11 },
+            InputEvent::ReleaseAll,
+            InputEvent::GamepadRemoved { pad: 1 },
+        ];
+        map.filter_input(&mut events);
+        assert_eq!(
+            events,
+            [
+                InputEvent::ReleaseAll,
+                InputEvent::GamepadRemoved { pad: 1 }
+            ]
+        );
         map.assign(&displays, &view(&[0, 1]));
         assert_eq!(map.shown[0], first[0]);
         assert_ne!(map.shown[1], first[1]);

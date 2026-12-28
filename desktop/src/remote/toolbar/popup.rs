@@ -104,6 +104,16 @@ enum Page {
 }
 
 impl Page {
+    // A persistent stop control only occludes its own rectangle. A menu
+    // opened above it still owns the click that dismisses that menu.
+    fn blocks_picture(self, forwarding: bool) -> bool {
+        match self {
+            Self::Notice | Self::Annotation => false,
+            Self::Panel(Panel::More) => !forwarding,
+            _ => true,
+        }
+    }
+
     fn title(self, keys: &keymap::Editor) -> (&'static str, f32) {
         let width = |zh, en| if airhand_host::i18n::is_zh() { zh } else { en };
         match self {
@@ -239,12 +249,12 @@ impl Remote {
         self.dock.help = None;
         match self.panel_page() {
             Some(Page::Control) => self.access.cancel_confirmation(),
-            Some(Page::Panel(Panel::More) | Page::Annotation | Page::Virtual) => {
+            Some(Page::Panel(Panel::More) | Page::Annotation) => {
                 self.switch_panel(w);
                 self.release();
                 self.stop_capture();
             }
-            Some(Page::Panel(_)) => self.switch_panel(w),
+            Some(Page::Panel(_) | Page::Virtual) => self.switch_panel(w),
             Some(Page::Notice) | None => return false,
         }
         w.focus(&self.focus, cx);
@@ -252,11 +262,13 @@ impl Remote {
         true
     }
 
+    pub(in crate::remote) fn blocking_panel(&self) -> bool {
+        self.panel_page()
+            .is_some_and(|page| page.blocks_picture(self.tools.capture_active()))
+    }
+
     pub(in crate::remote) fn click_away(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        // Annotation must still be usable. Forwarding indicators and their
-        // stop buttons must remain visible until explicitly dismissed.
-        !self.annotation.active()
-            && !self.tools.capture_active()
+        self.blocking_panel()
             && !self.locked()
             && self.mouse.buttons.is_empty()
             && self.dismiss_panel(w, cx)
@@ -455,8 +467,20 @@ impl Remote {
 
 #[cfg(test)]
 mod tests {
-    use super::{Edge, GAP, Placement, VideoRect};
+    use super::{Edge, GAP, Page, Panel, Placement, VideoRect};
     use crate::ui::CAPTION;
+
+    #[test]
+    fn forwarding_does_not_swallow_pan_or_let_menu_dismissal_clicks_through() {
+        assert!(!Page::Panel(Panel::More).blocks_picture(true));
+        assert!(Page::Panel(Panel::More).blocks_picture(false));
+        for forwarding in [false, true] {
+            assert!(Page::Panel(Panel::Quality).blocks_picture(forwarding));
+            assert!(Page::Control.blocks_picture(forwarding));
+            assert!(!Page::Annotation.blocks_picture(forwarding));
+            assert!(!Page::Notice.blocks_picture(forwarding));
+        }
+    }
 
     #[test]
     fn panel_flips_and_clamps_without_obscuring_bar_or_changing_video() {

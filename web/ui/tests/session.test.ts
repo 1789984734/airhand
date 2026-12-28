@@ -1715,6 +1715,33 @@ test("手柄：对方说了能不能接、正在查看并可以操作时才交�
   assert.deepEqual(hub(), ["claim", "resync", "resync", "release", "claim", "release"]);
 });
 
+test("foreground reconnect restores microphone and gamepad exactly once regardless of grant order", async () => {
+  for (const early of [true, false]) {
+    const h = sessionHarness();
+    const s = h.session;
+    delete s.syncMic;
+    Object.assign(s, {
+      foreground: true, interactive: true, micEnabled: true, gamepadEnabled: true,
+      mic: { start: async () => h.calls.push(["micStart"]), stop() {} },
+    });
+    s.attempt.granted();
+    const opening = s.start();
+    const ready = () => {
+      h.event({ type: "mic", state: "ready" });
+      h.event({ type: "gamepad", state: "ready" });
+    };
+    if (early) ready();
+    h.resolve();
+    await opening;
+    ready();
+    assert.equal(s.micLive, true);
+    assert.equal(s.gamepadClaimed, true);
+    for (const name of ["mic", "micStart", "claim"]) {
+      assert.equal(h.calls.filter((c) => c[0] === name).length, 1, name);
+    }
+  }
+});
+
 test("麦克风：对方说了能接、开关打开、正在查看时才告诉对方打开；对方 ready 才采集；切走、断开、本机不允许时关掉", async () => {
   const h = sessionHarness();
   const s = h.session;

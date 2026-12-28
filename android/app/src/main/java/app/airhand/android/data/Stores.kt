@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 
 /**
  * 应用的全部数据：都是 JSON 文件，放在应用自己的数据目录（`filesDir`）里。
@@ -35,14 +36,42 @@ internal object JsonFile {
     }
 
     fun write(file: File, text: String) {
+        try {
+            commit(file, text)
+        } catch (e: Exception) {
+            Log.w("airhand", "can't write ${file.name}: $e")
+        }
+    }
+
+    fun commit(file: File, text: String) {
         val af = AtomicFile(file)
+        val bytes = text.toByteArray(Charsets.UTF_8)
         val out = af.startWrite()
         try {
-            out.write(text.toByteArray(Charsets.UTF_8))
-            af.finishWrite(out)
+            out.write(bytes)
         } catch (e: Exception) {
             af.failWrite(out)
-            Log.w("airhand", "can't write ${file.name}: $e")
+            throw e
+        }
+        af.finishWrite(out)
+        // Some Android versions only log a failed rename in finishWrite.
+        if (!af.readFully().contentEquals(bytes)) throw IOException("save not committed")
+    }
+}
+
+/** Called under the owning store's lock. Retry serializes the latest state,
+ * never a snapshot from before an intervening revocation or deletion. */
+private class JsonCommit(private val write: (String) -> Unit) {
+    private val failed = MutableStateFlow(false)
+    val unsaved = failed.asStateFlow()
+
+    fun save(text: String) {
+        failed.value = try {
+            write(text)
+            false
+        } catch (e: Exception) {
+            Log.w("airhand", "Storage unavailable: ${e.javaClass.simpleName}")
+            true
         }
     }
 }
@@ -290,9 +319,17 @@ data class Settings(
     }
 }
 
-class SettingsStore internal constructor(text: String?, private val systemName: String, private val write: (String) -> Unit) {
+class SettingsStore internal constructor(text: String?, private val systemName: String, write: (String) -> Unit) {
     constructor(context: Context) : this(File(context.filesDir, "settings.json"), defaultDeviceName(context))
-    private constructor(file: File, name: String) : this(JsonFile.read(file), name, { JsonFile.write(file, it) })
+    private constructor(file: File, name: String) : this(JsonFile.read(file), name, { JsonFile.commit(file, it) })
+
+    private val commit = JsonCommit(write)
+    val unsaved = commit.unsaved
+
+    @Synchronized
+    fun retrySave() {
+        if (unsaved.value) commit.save(value.toJson().toString())
+    }
 
     private val _flow = MutableStateFlow(load(text))
     val flow: StateFlow<Settings> = _flow.asStateFlow()
@@ -309,7 +346,7 @@ class SettingsStore internal constructor(text: String?, private val systemName: 
         val old = value
         val next = f(old)
         if (next != old) {
-            write(next.toJson().toString())
+            commit.save(next.toJson().toString())
             _flow.value = next
         }
         return old to next
@@ -416,9 +453,17 @@ data class SavedDevice(
     }
 }
 
-class DeviceStore internal constructor(text: String?, private val write: (String) -> Unit) {
+class DeviceStore internal constructor(text: String?, write: (String) -> Unit) {
     constructor(context: Context) : this(File(context.filesDir, "devices.json"))
-    private constructor(file: File) : this(JsonFile.read(file), { JsonFile.write(file, it) })
+    private constructor(file: File) : this(JsonFile.read(file), { JsonFile.commit(file, it) })
+
+    private val commit = JsonCommit(write)
+    val unsaved = commit.unsaved
+
+    @Synchronized
+    fun retrySave() {
+        if (unsaved.value) commit.save(JSONArray(_flow.value.map { it.toJson() }).toString())
+    }
 
     private val _flow = MutableStateFlow(load(text))
     val flow: StateFlow<List<SavedDevice>> = _flow.asStateFlow()
@@ -441,14 +486,18 @@ class DeviceStore internal constructor(text: String?, private val write: (String
             count <= MAX
         }
         _flow.value = sorted
-        write(JSONArray(sorted.map { it.toJson() }).toString())
+        commit.save(JSONArray(sorted.map { it.toJson() }).toString())
     }
 
     fun get(id: String): SavedDevice? = _flow.value.firstOrNull { it.id == id }
 
     /** 连上了：记下（或者更新）这台设备。`hostKey` 是这次确认过的对方公钥（第一次连上、或者用户信任了新的身份） */
     @Synchronized
-    fun connected(server: String, code: String, hostName: String, hostOs: String, resume: String?, hostKey: String?) {
+    fun connected(server: String, code: String, hostName: String, hostOs: String, resume: String?, hostKey: String?,
+                  active: () -> Boolean = { true }) {
+        // close() sets the connection's volatile cancellation flag before
+        // delete/clear takes this lock. A late grant must not recreate it.
+        if (!active()) return
         val target = if (server == Lan.SERVER) Lan.address(code) ?: return else code
         val old = get(deviceKey(server, target))
         val d = (old ?: SavedDevice(target, server = server)).copy(
@@ -458,7 +507,7 @@ class DeviceStore internal constructor(text: String?, private val write: (String
             lastUsed = System.currentTimeMillis(),
             hostKey = hostKey?.takeIf { it.isNotBlank() } ?: old?.hostKey,
         )
-        restore(d)
+        set(_flow.value.filter { it.id != d.id } + d)
     }
 
     @Synchronized
@@ -486,7 +535,9 @@ class DeviceStore internal constructor(text: String?, private val write: (String
 
     /** 撤销删除 */
     @Synchronized
-    fun restore(d: SavedDevice) = set(_flow.value.filter { it.id != d.id } + d)
+    fun restore(d: SavedDevice) {
+        if (get(d.id) == null) set(_flow.value + d)
+    }
 
     @Synchronized
     fun clear() = set(emptyList())

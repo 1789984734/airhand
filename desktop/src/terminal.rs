@@ -9,7 +9,7 @@ use crate::ui::tr;
 use airhand_link::controller::{
     AvailableTerminal, Command, MAX_TERMINAL_INPUT, SessionEvent, TerminalResume,
 };
-use airhand_proto::terminal::{MAX_TERMINALS, TermError, TermSize};
+use airhand_proto::terminal::{TermError, TermSize};
 use airhand_terminal::frame::{BG, CursorShape};
 use airhand_terminal::input::{ALT, CTRL, SHIFT};
 use airhand_terminal::{Action, Screen, Scroll};
@@ -40,6 +40,7 @@ pub struct Terminal {
     sid: Option<u32>,
     term: u32,
     phase: Phase,
+    choice_start: usize,
     /// A disconnected Open without an acknowledgement may already have spawned a shell.
     creating: bool,
     resume: Option<TerminalResume>,
@@ -63,6 +64,7 @@ impl Terminal {
             sid: None,
             term: FIRST_TERM,
             phase: Phase::Idle,
+            choice_start: 0,
             creating: false,
             resume: None,
             replay: 0,
@@ -151,8 +153,8 @@ impl Terminal {
                 if matches!(self.phase, Phase::Waiting(_)) =>
             {
                 if self.creating || terminals.len() > 1 {
-                    self.phase =
-                        Phase::Choosing(terminals.iter().take(MAX_TERMINALS).cloned().collect());
+                    self.choice_start = 0;
+                    self.phase = Phase::Choosing(terminals.clone());
                 } else {
                     self.resume = terminals.first().map(|t| TerminalResume {
                         token: t.token.clone(),
@@ -925,6 +927,28 @@ mod tests {
             [Command::TerminalOpen { resume: Some(r), .. }] if r.token == "ab".repeat(16)
         ));
         assert!(term.notice.is_none());
+    }
+
+    #[test]
+    fn detached_shells_beyond_the_first_page_can_be_resumed() {
+        let mut term = Terminal::new();
+        term.start(7);
+        term.event(
+            7,
+            &SessionEvent::TerminalAvailable {
+                terminals: (1..=9)
+                    .map(|number| AvailableTerminal {
+                        number,
+                        token: format!("{number:032x}"),
+                    })
+                    .collect(),
+            },
+        );
+        term.key(7, &Keystroke::parse("pagedown").unwrap());
+        assert!(matches!(
+            term.key(7, &Keystroke::parse("1").unwrap()),
+            Some(Command::TerminalOpen { resume: Some(r), .. }) if r.token == format!("{:032x}", 9)
+        ));
     }
 
     #[test]

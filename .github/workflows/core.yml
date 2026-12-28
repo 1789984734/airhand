@@ -27,7 +27,9 @@ jobs:
       - name: Test the root workspace
         env:
           AIRHAND_RELAY_DATA_DIR: ${{ runner.temp }}/airhand-relay
-        run: cargo test --locked --workspace
+        run: |
+          cargo test --locked --workspace
+          cargo test --locked -p airhand-link --example check_release_relay
       - name: Test one mobile broadcast across two independent relays
         run: |
           cargo build --locked -p airhand-server

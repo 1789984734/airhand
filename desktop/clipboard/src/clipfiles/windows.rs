@@ -76,10 +76,17 @@ fn formats() -> &'static Formats {
     })
 }
 
+/// RemoteOffer::key is process-local. The tray also places offers from a
+/// different process whose counter restarts on each agent launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Local,
+    Agent(u64),
+}
+
 enum Cmd {
-    Apply(Arc<dyn Source>),
-    /// 按 [Source::key]
-    Withdraw(u64),
+    Apply(Origin, Arc<dyn Source>),
+    Withdraw(Origin, u64),
 }
 
 /// 拥有剪贴板上的数据对象的 STA 线程
@@ -113,7 +120,7 @@ fn sta() -> &'static Sta {
 fn send(cmd: Cmd) {
     let s = sta();
     let sent = s.tx.lock().unwrap().send(cmd);
-    if let Err(mpsc::SendError(Cmd::Apply(source))) = sent {
+    if let Err(mpsc::SendError(Cmd::Apply(_, source))) = sent {
         source.ready();
         return;
     }
@@ -123,11 +130,21 @@ fn send(cmd: Cmd) {
 }
 
 pub fn apply(source: Arc<dyn Source>) {
-    send(Cmd::Apply(source));
+    Origin::Local.apply(source);
 }
 
 pub fn withdraw(key: u64) {
-    send(Cmd::Withdraw(key));
+    Origin::Local.withdraw(key);
+}
+
+impl Origin {
+    pub fn apply(self, source: Arc<dyn Source>) {
+        send(Cmd::Apply(self, source));
+    }
+
+    pub fn withdraw(self, key: u64) {
+        send(Cmd::Withdraw(self, key));
+    }
 }
 
 pub fn is_ours() -> bool {
@@ -136,7 +153,7 @@ pub fn is_ours() -> bool {
 
 /// 剪贴板上现在是哪个公告（放上去之后剪贴板的序号没变才还是它）
 struct Current {
-    key: u64,
+    key: (Origin, u64),
     sequence: u32,
 }
 
@@ -165,7 +182,7 @@ fn run(rx: mpsc::Receiver<Cmd>, id: mpsc::Sender<u32>) {
 
 fn handle(cmd: Cmd, current: &mut Option<Current>) {
     match cmd {
-        Cmd::Apply(source) => {
+        Cmd::Apply(origin, source) => {
             let key = source.key();
             let obj: IDataObject = DataObject::new(source.clone()).into();
             // 别的程序正开着剪贴板：等一下再试
@@ -185,14 +202,15 @@ fn handle(cmd: Cmd, current: &mut Option<Current>) {
             if placed {
                 tracing::debug!(key, "put the peer's files on the clipboard");
                 *current = Some(Current {
-                    key,
+                    key: (origin, key),
                     sequence: unsafe { GetClipboardSequenceNumber() },
                 });
             } else {
                 tracing::warn!("can't put the peer's files on the clipboard: it stayed busy");
             }
         }
-        Cmd::Withdraw(key) => {
+        Cmd::Withdraw(origin, id) => {
+            let key = (origin, id);
             let ours = current.as_ref().is_some_and(|c| {
                 c.key == key && unsafe { GetClipboardSequenceNumber() } == c.sequence
             });
@@ -206,6 +224,19 @@ fn handle(cmd: Cmd, current: &mut Option<Current>) {
             }
         }
     }
+}
+
+#[test]
+fn stale_withdrawals_are_scoped_to_the_originating_pipe() {
+    let mut current = Some(Current {
+        key: (Origin::Local, 1),
+        sequence: 0,
+    });
+    handle(Cmd::Withdraw(Origin::Agent(1), 1), &mut current);
+    assert!(current.is_some());
+    current.as_mut().unwrap().key = (Origin::Agent(2), 1);
+    handle(Cmd::Withdraw(Origin::Agent(1), 1), &mut current);
+    assert!(current.is_some());
 }
 
 /// 剪贴板上的数据对象（见模块说明）

@@ -5,6 +5,7 @@
 //!   [`airhand_link::host::pairing`]；这里只管保存到哪里、托盘里显示什么；
 //! * 更换控制码时配对码也换一个、配对过的控制端全部忘掉（见 [`DesktopGate::reset`]）。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use tokio::sync::watch;
 
@@ -23,6 +24,7 @@ pub struct DesktopGate {
     server: String,
     identity: Identity,
     pairing: Pairing,
+    unsaved: Arc<AtomicBool>,
     hub: StatusHub,
 }
 
@@ -30,38 +32,54 @@ pub struct DesktopGate {
 struct ConfigStore {
     hub: StatusHub,
     server: String,
+    identity: Identity,
+    unsaved: Arc<AtomicBool>,
 }
 
 impl PairingStore for ConfigStore {
     fn changed(&self, state: &PairingState) {
-        if let Err(e) = config::save_pairing_state(&self.server, state) {
+        let result = config::save_security(&self.server, self.identity.private(), state);
+        if let Err(e) = &result {
             warn!("can't save the pairing state: {e:#}");
         }
-        publish(&self.hub, &self.server, state);
+        self.unsaved.store(result.is_err(), Ordering::Release);
+        publish(&self.hub, &self.server, state, result.is_err());
     }
 }
 
-fn publish(hub: &StatusHub, server: &str, state: &PairingState) {
+fn publish(hub: &StatusHub, server: &str, state: &PairingState, unsaved: bool) {
     let pairing = Some(state.code.clone());
     let (locked, paired) = (state.locked, state.paired.len());
     hub.send_if_modified(|s| {
-        let (code, paused, count) = if server == airhand_link::lan::NAMESPACE {
+        let (code, paused, count, dirty) = if server == airhand_link::lan::NAMESPACE {
             let lan = &mut s.host.lan;
             if !lan.settings.enabled {
                 return false;
             }
-            (&mut lan.pairing, &mut lan.pairing_locked, &mut lan.paired)
+            (
+                &mut lan.pairing,
+                &mut lan.pairing_locked,
+                &mut lan.paired,
+                &mut lan.pairing_unsaved,
+            )
         } else if let Some(r) = s
             .host
             .relays
             .iter_mut()
             .find(|r| r.relay.enabled && r.relay.choice.server == server)
         {
-            (&mut r.pairing, &mut r.pairing_locked, &mut r.paired)
+            (
+                &mut r.pairing,
+                &mut r.pairing_locked,
+                &mut r.paired,
+                &mut r.pairing_unsaved,
+            )
         } else {
             return false;
         };
-        let changed = *code != pairing || *paused != locked || *count != paired;
+        let changed =
+            *code != pairing || *paused != locked || *count != paired || *dirty != unsaved;
+        *dirty = unsaved;
         *code = pairing;
         *paused = locked;
         *count = paired;
@@ -76,26 +94,26 @@ impl DesktopGate {
             Some(k) => Identity::from_private(k),
             None => {
                 let id = Identity::generate();
-                if let Err(e) = config::save_host_key(&server, id.private()) {
-                    warn!(
-                        "can't save this computer's identity ({e:#}); controllers will see a new one after a restart"
-                    );
-                }
                 info!(key = %hex(id.public()), "created this computer's end-to-end identity");
                 id
             }
         };
+        let unsaved = Arc::new(AtomicBool::new(false));
         let pairing = Pairing::new(
-            Some(saved.pairing),
+            // A new identity starts with a fresh code and no inherited grants.
+            saved.key.map(|_| saved.pairing),
             ConfigStore {
                 hub: hub.clone(),
                 server: server.clone(),
+                identity: identity.clone(),
+                unsaved: unsaved.clone(),
             },
         );
         Arc::new(Self {
             server,
             identity,
             pairing,
+            unsaved,
             hub,
         })
     }
@@ -109,7 +127,22 @@ impl DesktopGate {
     }
 
     pub(super) fn publish(&self) {
-        publish(&self.hub, &self.server, &self.pairing.state());
+        publish(
+            &self.hub,
+            &self.server,
+            &self.pairing.state(),
+            self.needs_save(),
+        );
+    }
+
+    pub(super) fn needs_save(&self) -> bool {
+        self.unsaved.load(Ordering::Acquire)
+    }
+
+    pub(super) fn retry_save(&self) {
+        if self.needs_save() {
+            self.pairing.persist();
+        }
     }
 
     #[cfg(test)]
@@ -230,6 +263,54 @@ mod tests {
         };
         hub.send_modify(|s| s.host.relays.push(crate::status::RelayStatus::new(relay)));
         DesktopGate::load(hub.clone(), server.to_owned(), Default::default())
+    }
+
+    #[test]
+    fn failed_initial_save_retries_identity_and_grants_in_one_edit() {
+        let text =
+            "autostart = false\n[[relays]]\nserver = 'a:4433'\nfingerprint = ''\nenabled = true\n";
+        config::tests::with_file(text, |path| {
+            std::fs::write(path, "invalid = [").unwrap();
+            let hub = crate::status::new_hub();
+            let gate = gate(&hub, "a:4433");
+            assert!(gate.needs_save());
+            let key = *Identity::generate().public();
+            assert!(gate.begin_pairing().unwrap().complete(key, "PC"));
+            std::fs::write(path, text).unwrap();
+            gate.retry_save();
+            let loaded = config::tests::saved().remove(0).security;
+            let reopened = DesktopGate::load(hub, "a:4433".into(), loaded);
+            assert_eq!(reopened.public_key(), gate.public_key());
+            assert_eq!(reopened.pairing.state().code, gate.pairing.state().code);
+            assert!(reopened.is_known(&key));
+            assert!(!gate.needs_save());
+        });
+    }
+
+    #[test]
+    fn revocation_survives_a_failed_write_and_retries_the_latest_state() {
+        let server = "a:4433";
+        config::tests::with_file(
+            "autostart = false\n[[relays]]\nserver = 'a:4433'\nfingerprint = ''\nenabled = true\n",
+            |path| {
+                let hub = crate::status::new_hub();
+                let gate = gate(&hub, server);
+                let key = *Identity::generate().public();
+                assert!(gate.begin_pairing().unwrap().complete(key, "PC"));
+                let previous = std::fs::read(path).unwrap();
+                std::fs::write(path, "invalid = [").unwrap();
+                gate.forget_paired();
+                assert!(!gate.is_known(&key));
+                assert!(hub.borrow().host.relays[0].pairing_unsaved);
+                gate.new_pairing_code();
+                std::fs::write(path, previous).unwrap();
+                gate.retry_save();
+                assert!(!hub.borrow().host.relays[0].pairing_unsaved);
+                let loaded = config::tests::saved().remove(0);
+                assert_eq!(loaded.security.pairing, gate.security().pairing);
+                assert!(loaded.security.pairing.paired.is_empty());
+            },
+        );
     }
 
     /// 名额被占满时，真的握手也被拒绝，控制端不会出现在托盘的列表里；名额放掉之后暂停配对，托盘里看得到

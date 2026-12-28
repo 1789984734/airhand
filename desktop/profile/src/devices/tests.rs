@@ -185,7 +185,7 @@ fn display_preferences_roundtrip_and_ignore_bad_or_default_settings() {
     };
     d.virtual_display = Some(follow);
     let json = serde_json::to_value(&d).unwrap();
-    assert_eq!(json["viewStyle"]["mode"], "localFit");
+    assert_eq!(json["viewStyle"], "localFit");
     assert_eq!(json["virtualDisplay"]["scale"], 1);
     assert_eq!(serde_json::from_value::<Device>(json).unwrap(), d);
     assert_eq!(checked(vec![d.clone()]).unwrap(), [d.clone()]);
@@ -212,14 +212,13 @@ fn display_preferences_roundtrip_and_ignore_bad_or_default_settings() {
 }
 
 #[test]
-fn actual_size_and_old_zoom_limits_load_without_invalidating_devices() {
-    let style = |percent| {
-        serde_json::from_value::<ViewStyle>(serde_json::json!({"mode":"native", "percent":percent}))
-    };
-    assert_eq!(style(100).unwrap(), ViewStyle::Native);
-    assert_eq!(style(150).unwrap(), ViewStyle::LocalFit);
-    assert_eq!(style(50).unwrap(), ViewStyle::LocalFit);
-    assert!(style(999).is_err());
+fn display_style_has_only_two_choices() {
+    for style in [ViewStyle::LocalFit, ViewStyle::Native] {
+        let value = serde_json::to_value(style).unwrap();
+        assert!(value.is_string());
+        assert_eq!(serde_json::from_value::<ViewStyle>(value).unwrap(), style);
+    }
+    assert!(serde_json::from_str::<ViewStyle>("\"zoom\"").is_err());
 }
 
 #[test]

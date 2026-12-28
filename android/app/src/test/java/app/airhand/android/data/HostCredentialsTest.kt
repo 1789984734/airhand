@@ -70,6 +70,25 @@ class HostCredentialsTest {
         assertEquals(store.value, Settings.parse(JSONObject(file)))
     }
 
+    @Test fun failedRevocationRemainsVisibleAndRetryUsesNewestState() {
+        var file = stored().toJson().toString()
+        var fail = true
+        val store = SettingsStore(file, "Phone") {
+            if (fail) throw java.io.IOException("full")
+            file = it
+        }
+        PairingStore(store).forget(home)
+        assertTrue(store.unsaved.value)
+        assertTrue(PairingStore(store).load(home)!!.paired.isEmpty())
+        store.update { it.withSharing(office, false) }
+        fail = false
+        store.retrySave()
+        assertFalse(store.unsaved.value)
+        val reopened = SettingsStore(file, "Phone") {}
+        assertTrue(PairingStore(reopened).load(home)!!.paired.isEmpty())
+        assertFalse(reopened.value.relay(office)!!.share)
+    }
+
     @Test fun renameAndVerifiedRepinKeepCredentialsButAddressAndTrustResetDoNot() {
         val original = stored()
         val renamed = original.withRelay(home, "HOME.:01", "", "Room")

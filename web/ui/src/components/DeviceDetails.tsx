@@ -36,6 +36,7 @@ export function DeviceDetails({ device, online, session, disabled, onClose, onFo
   useSession(session);
   const codec = bestCodec(useStore((s) => s.decoders));
   const manualBusy = useStore((s) => s.draft.busy);
+  const active = useStore((s) => s.sessions.some((item) => item.server === device.server && item.code === device.code));
   const platform = session?.hostPlatform ?? devicePlatform(device.os);
   const Icon = DEVICE_ICONS[platform];
   const windowsOrMac = platform === "windows" || platform === "mac";
@@ -168,7 +169,7 @@ export function DeviceDetails({ device, online, session, disabled, onClose, onFo
               <IconServer size={16} /><span>{device.server === LAN_SERVER ? t("lan.title") : device.server}
                 {lastUsed && ` · ${t("devices.lastUsed", { time: lastUsed })}`}</span>
             </p>
-            <button type="button" className="danger-ghost" onClick={onForget}><IconTrash size={16} />{t("devices.forget")}</button>
+            <button type="button" className="danger-ghost" onClick={onForget}><IconTrash size={16} />{t(active ? "devices.disconnectAndForget" : "devices.forget")}</button>
           </div>
         </section>
       </div>

@@ -32,22 +32,8 @@ impl Global for Shortcuts {}
 struct Appearance {
     language: Lang,
     theme: Theme,
-    #[serde(default, alias = "look", deserialize_with = "read_reduce_motion")]
+    #[serde(default)]
     reduce_motion: bool,
-}
-
-// Keep the previous animation opt-out without restoring the old style editor.
-fn read_reduce_motion<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Preference {
-        Reduced(bool),
-        Legacy { motion: Option<bool> },
-    }
-    Ok(match Preference::deserialize(d)? {
-        Preference::Reduced(reduced) => reduced,
-        Preference::Legacy { motion } => motion == Some(false),
-    })
 }
 
 impl Appearance {

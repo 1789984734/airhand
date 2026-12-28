@@ -9,6 +9,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LanTest {
+    @Test fun lateTerminalGrantAndUndoCannotRestoreADeletedIdentity() {
+        var file = "[]"
+        val store = DeviceStore(file) { file = it }
+        val address = "10.0.0.7:4434"
+        val id = deviceKey(Lan.SERVER, address)
+        fun grant(key: String, active: Boolean) =
+            store.connected(Lan.SERVER, address, "Desk", "Linux", null, key) { active }
+        grant("ab".repeat(32), true)
+        val old = store.get(id)!!
+        store.delete(id)
+        grant(old.hostKey!!, false)
+        assertNull(store.get(id))
+        grant("cd".repeat(32), true)
+        store.restore(old)
+        assertEquals("cd".repeat(32), store.get(id)?.hostKey)
+        store.clear()
+        grant(old.hostKey, false)
+        assertNull(DeviceStore(file) {}.get(id))
+    }
+
     @Test fun canonicalDestinationsMatchTheNativeLanParser() {
         for ((input, expected) in mapOf(
             "192.168.0.14" to "192.168.0.14:4434",

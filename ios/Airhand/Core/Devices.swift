@@ -99,6 +99,7 @@ struct DeviceWatch {
 @Observable
 final class DeviceStore {
     private(set) var list: [SavedDevice] = []
+    private(set) var unsaved = false
     @ObservationIgnored var onChange: (([SavedDevice]) -> Void)?
     private let file: String
 
@@ -125,7 +126,7 @@ final class DeviceStore {
         if !resume.isEmpty { d.resume = resume }
         if let hostKey, !hostKey.isEmpty { d.hostKey = hostKey }
         d.lastConnected = Date().timeIntervalSince1970
-        restore(d)
+        put(d)
     }
 
     func rename(_ id: String, to alias: String) {
@@ -152,6 +153,11 @@ final class DeviceStore {
     }
 
     func restore(_ d: SavedDevice) {
+        guard get(d.id) == nil else { return }
+        put(d)
+    }
+
+    private func put(_ d: SavedDevice) {
         guard let d = d.validated else { return }
         list.removeAll { $0.id == d.id }
         list.append(d)
@@ -167,7 +173,20 @@ final class DeviceStore {
 
     private func save() {
         sort()
-        SharedStore.write(file, list)
+        persist()
         onChange?(list)
+    }
+
+    func retrySave() {
+        if unsaved { persist() }
+    }
+
+    private func persist() {
+        do {
+            try SharedStore.put(file, list)
+            unsaved = false
+        } catch {
+            unsaved = true
+        }
     }
 }

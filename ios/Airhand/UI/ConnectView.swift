@@ -96,6 +96,9 @@ struct ConnectView: View {
                     ForEach(app.terminals, id: \.deviceId) { t in
                         if Self.showsCard(t), !app.showingTerminal { terminalCard(t) }
                     }
+                    if app.devices.unsaved {
+                        Text(L.t("devices_unsaved")).font(.footnote).foregroundStyle(.red)
+                    }
                     codeCard.id(app.settings.controllerServer)
                     devices
                     if app.settings.relays.isEmpty { setupCard }

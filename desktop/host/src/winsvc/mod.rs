@@ -385,14 +385,14 @@ async fn wait_for_service_with(
     }
 }
 
-/// Airhand 服务属于这个 airhand.exe：服务运行的就是它，或者服务登记的程序已经不在了（残留的服务，顺手清掉）。
+/// 只有服务登记的程序和当前程序相同才属于本次安装。找不到文件不证明归属。
 /// `--stop`、`--uninstall` 只动这样的服务：仅为当前用户安装的那一份不会停掉、删掉为所有用户安装的服务
 fn service_is_mine() -> Result<bool> {
     let Some(svc) = open_service(SERVICE_QUERY_CONFIG)? else {
         return Ok(false);
     };
     let exe = service_exe(&svc)?;
-    Ok(!exe.exists() || same_file(&exe, &std::env::current_exe()?))
+    Ok(same_file(&exe, &std::env::current_exe()?))
 }
 
 // 托盘在后台线程上启停服务。刚打开就退出时，要等正在进行的启动完成，再停；
@@ -641,6 +641,10 @@ fn install() -> Result<()> {
         match OpenServiceW(scm.0, &name, SERVICE_ALL_ACCESS) {
             Ok(h) => {
                 let svc = Sc(h);
+                anyhow::ensure!(
+                    same_file(&service_exe(&svc)?, &exe),
+                    "the Airhand service belongs to another installation"
+                );
                 // 升级：服务已经存在，更新程序路径等配置
                 ChangeServiceConfigW(
                     svc.0,

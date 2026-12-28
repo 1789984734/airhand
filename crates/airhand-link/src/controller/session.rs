@@ -1408,9 +1408,26 @@ impl ViewGate {
         ready
     }
 
-    pub(super) fn confirm(&mut self, shown: &[DisplayStream]) -> bool {
+    pub(super) fn confirm(
+        &mut self,
+        shown: &[DisplayStream],
+        held: Option<&mut VecDeque<ControllerMsg>>,
+    ) -> bool {
         if shown.is_empty() || self.announced.as_deref() != Some(shown) {
             return false;
+        }
+        // A topology notification can leave the mapping unchanged. Don't
+        // lose a key-up held behind a clipboard offer in that case.
+        if self.installed != shown
+            && let Some(queue) = held
+        {
+            queue.retain_mut(|msg| {
+                let ControllerMsg::Input { events, .. } = msg else {
+                    return true;
+                };
+                events.retain(airhand_proto::session::InputEvent::independent_of_view);
+                !events.is_empty()
+            });
         }
         self.installed = shown.to_vec();
         true
@@ -1473,17 +1490,34 @@ mod tests {
         assert!(gate.accept(&frame(0, 0, 1)));
         assert!(!gate.accept(&frame(0, 1, 2))); // new source, old subscriber
         gate.announce(&displays, &new, None).unwrap();
-        assert!(!gate.confirm(&old));
+        use airhand_proto::session::InputEvent;
+        let mut held = VecDeque::from([super::super::queue::input(vec![
+            InputEvent::MouseDelta { dx: 1, dy: 2 },
+            InputEvent::GamepadRemoved { pad: 0 },
+            InputEvent::ReleaseAll,
+        ])]);
+        assert!(!gate.confirm(&old, Some(&mut held)));
+        assert!(matches!(&held[0], ControllerMsg::Input { events, .. } if events.len() == 3));
         assert!(!gate.accept(&frame(0, 1, 3))); // UI still processing Displays
         assert!(gate.accept(&frame(1, 0, 3))); // unaffected stream
-        assert!(gate.confirm(&new));
+        assert!(gate.confirm(&new, Some(&mut held)));
+        assert!(matches!(&held[0], ControllerMsg::Input { events, .. }
+            if events == &[InputEvent::GamepadRemoved { pad: 0 }, InputEvent::ReleaseAll]));
+        held.push_back(super::super::queue::input(vec![InputEvent::Key {
+            code: "ControlLeft".into(),
+            down: false,
+            caps_lock: None,
+        }]));
+        gate.announce(&displays, &new, None).unwrap();
+        assert!(gate.confirm(&new, Some(&mut held)));
+        assert_eq!(held.len(), 2);
         assert_eq!(gate.take_missed()[0], Some(3));
         assert_eq!(gate.take_missed()[0], None);
         assert!(!gate.accept(&frame(0, 0, 1)));
         assert!(gate.accept(&frame(0, 1, 4)));
         gate.announce(&displays, &[], None).unwrap();
         assert!(!gate.accept(&frame(0, 1, 5)));
-        assert!(!gate.confirm(&new));
+        assert!(!gate.confirm(&new, None));
     }
 
     #[test]

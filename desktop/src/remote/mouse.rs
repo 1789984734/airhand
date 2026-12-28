@@ -241,8 +241,7 @@ impl Remote {
         let hidden = self.cursor.hidden();
         if !locked
             && (hidden || self.mouse.game())
-            && (self.dock.panel.is_some()
-                || self.dock.has_popup()
+            && (self.blocking_panel()
                 || !w.is_window_hovered()
                 || self.pointer_at(w.mouse_position(), w).is_none())
         {
@@ -300,7 +299,7 @@ impl Remote {
         let Some(edge) = self.mouse.buttons.edge(key, down) else {
             return;
         };
-        if down && at.is_some() && !self.dock.has_popup() && self.can_lock(w) {
+        if down && at.is_some() && !self.blocking_panel() && self.can_lock(w) {
             self.mouse.activate();
             self.sync_mouse(false, w, cx);
         }

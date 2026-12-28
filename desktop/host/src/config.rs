@@ -41,9 +41,7 @@ mod lan;
 mod relays;
 mod secret;
 mod trust;
-pub(crate) use credentials::{
-    HostSecurity, SavedHosts, SavedRelay, save_code, save_host_key, save_pairing_state,
-};
+pub(crate) use credentials::{HostSecurity, SavedHosts, SavedRelay, save_code, save_security};
 #[cfg(test)]
 use credentials::{Paired, PairingState};
 pub(crate) use lan::apply_lan_change;
@@ -1025,4 +1023,4 @@ fn validate_host(text: &str) -> Result<(Settings, SavedHosts)> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

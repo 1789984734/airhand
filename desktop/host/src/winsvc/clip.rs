@@ -207,6 +207,7 @@ async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Option<Frame>> {
 
 /// 一条管道连接：发消息，发请求、等回答（阻塞地等：在平台、`spawn_blocking` 的线程上）
 struct Conn {
+    origin: clipfiles::windows::Origin,
     tx: mpsc::UnboundedSender<Frame>,
     next: AtomicU64,
     replies: Mutex<HashMap<u64, std::sync::mpsc::Sender<Frame>>>,
@@ -214,7 +215,9 @@ struct Conn {
 
 impl Conn {
     fn new(tx: mpsc::UnboundedSender<Frame>) -> Arc<Self> {
+        static NEXT_PIPE: AtomicU64 = AtomicU64::new(1);
         Arc::new(Self {
+            origin: clipfiles::windows::Origin::Agent(NEXT_PIPE.fetch_add(1, Ordering::Relaxed)),
             tx,
             next: AtomicU64::new(1),
             replies: Mutex::default(),
@@ -685,12 +688,12 @@ pub fn start_tray() -> tokio::task::JoinHandle<()> {
 /// 被控端发来的（回答之外的）
 fn from_agent(conn: &Arc<Conn>, side: &Arc<TraySide>, f: Frame) {
     match f.msg {
-        Msg::Place { key, items } => clipfiles::apply_source(Arc::new(ProxySource {
+        Msg::Place { key, items } => conn.origin.apply(Arc::new(ProxySource {
             conn: conn.clone(),
             key,
             items,
         })),
-        Msg::Withdraw { key } => clipfiles::withdraw_key(key),
+        Msg::Withdraw { key } => conn.origin.withdraw(key),
         Msg::ReadCopied { req } => {
             let conn = conn.clone();
             tokio::task::spawn_blocking(move || {

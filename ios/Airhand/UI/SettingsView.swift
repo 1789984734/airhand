@@ -29,15 +29,20 @@ struct SettingsView: View {
                 }
 
                 Section(L.t("settings_this_device")) {
+                    if app.devices.unsaved {
+                        Text(L.t("devices_unsaved")).foregroundStyle(.red)
+                    }
                     VStack(alignment: .leading, spacing: 4) {
                         TextField(L.t("device_name"), text: $name, prompt: Text(AppModel.deviceName(AppSettings())))
-                        Text(L.t("device_name_hint")).font(.caption).foregroundStyle(Theme.sub)
+                            .disabled(!app.canRenameDevice)
+                        Text(L.t(app.canRenameDevice ? "device_name_hint" : "device_name_in_use")).font(.caption).foregroundStyle(Theme.sub)
                     }
                 }
 
                 if name.trimmingCharacters(in: .whitespaces) != app.settings.deviceName {
                     Section {
                         Button(L.t("save")) { save() }
+                            .disabled(!app.canRenameDevice)
                             .frame(maxWidth: .infinity)
                             .font(.headline)
                     } footer: {
@@ -202,6 +207,7 @@ struct SettingsView: View {
     }
 
     private func save() {
+        guard app.canRenameDevice else { return }
         app.settings.deviceName = name.trimmingCharacters(in: .whitespaces)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }

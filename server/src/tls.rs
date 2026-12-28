@@ -2,9 +2,8 @@
 //!
 //! 首次启动时如果证书和私钥都不存在，生成一张自签名证书写到中转数据目录（Docker 镜像里是 `/data`），
 //! 并在日志中打印其 SHA-256 指纹。只有一份文件时拒绝启动，不覆盖已有身份。
-//! 把指纹填入客户端 `desktop/host/src/config.rs`（或构建时的 `AIRHAND_SERVER_FP` 环境变量，
-//! 桌面版和 Android 都是；已经装好的客户端是 `config.toml` 里的 `server_fp`，Android 在应用的设置里改），
-//! 以及网页控制台的 `AIRHAND_SERVER_FP` 环境变量，即可启用证书固定，防止中间人攻击。
+//! 构建客户端或启动网页控制台时设置 `AIRHAND_SERVER_FP`。已安装的客户端在设置中逐台配置；
+//! 桌面被控端也可在 `config.toml` 对应的 `[[relays]]` 条目中设置 `fingerprint`，与控制端独立。
 
 use std::path::Path;
 

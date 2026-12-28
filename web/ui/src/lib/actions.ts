@@ -77,7 +77,7 @@ async function connect(request: SessionRequest, source: "manual" | "device", pai
   if (store.opening || st.draft.busy || (mode !== "terminal" && !settings) || (mode === "extension" && !extension)) return;
   // 从主页发起新连接，不沿用旧标签里临时切换的播放、被控端静音或防窥。标签内重连仍保留本次选择。
   const saved = st.devices.find((d) => devices.sameDevice(d, request));
-  const attempt: { session?: Session } = {};
+  const attempt: { target: SessionRequest; session?: Session } = { target: request };
   store.opening = attempt;
   let s: Session;
   try {
@@ -144,6 +144,7 @@ function setDevices(list: SavedDevice[]) {
 
 /** 连上了：记下这台电脑（名字、系统、重连凭证、画质、鼠标模式、时间） */
 function rememberSession(s: RemoteSession) {
+  if (!store.get().sessions.includes(s)) return;
   const seen = {
     server: s.server,
     code: s.code,
@@ -160,6 +161,7 @@ function rememberSession(s: RemoteSession) {
 
 /** 终端连上了：同样记下这台电脑（画质、鼠标模式这些桌面的偏好不动） */
 function rememberTerminal(s: TerminalSession) {
+  if (!store.get().sessions.includes(s)) return;
   const seen = {
     server: s.server,
     code: s.code,
@@ -190,8 +192,20 @@ export const setAutoPrivacy = (id: devices.DeviceId, autoPrivacy: boolean) =>
   setDevices(devices.patchDevice(store.get().devices, id, { autoPrivacy }));
 export const setAutoHostMute = (id: devices.DeviceId, autoHostMute: boolean) =>
   setDevices(devices.patchDevice(store.get().devices, id, { autoHostMute }));
-export const forgetDevice = (id: devices.DeviceId) => setDevices(devices.forgetDevice(store.get().devices, id));
-export const restoreDevice = (d: SavedDevice) => setDevices(devices.restoreDevice(store.get().devices, d));
+export function forgetDevice(id: devices.DeviceId) {
+  const { deviceConnection, sessions } = store.get();
+  if ((store.opening && devices.sameDevice(store.opening.target, id))
+    || (deviceConnection && devices.sameDevice(deviceConnection, id))) cancelConnect();
+  for (const s of sessions) {
+    if (devices.sameDevice(s, id)) store.remove(s.id);
+  }
+  setDevices(devices.forgetDevice(store.get().devices, id));
+}
+
+export function restoreDevice(d: SavedDevice) {
+  const list = store.get().devices;
+  if (!list.some((current) => devices.sameDevice(current, d))) setDevices(devices.restoreDevice(list, d));
+}
 
 /** 清空输入，保留连接方式和画质。 */
 export function resetDraft() {
@@ -209,4 +223,3 @@ export async function toggleFullscreen() {
   store.setImmersive(next);
   await applyFullscreen(next);
 }
-

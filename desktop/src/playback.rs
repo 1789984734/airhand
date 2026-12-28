@@ -233,7 +233,9 @@ impl Surface {
         }
     }
 
-    pub fn place(&mut self, rect: Option<[i32; 4]>, viewport_top: i32) {
+    /// True once when losing a native-only picture. A static host will not
+    /// produce another frame unless the session asks for one.
+    pub fn place(&mut self, rect: Option<[i32; 4]>, viewport_top: i32) -> bool {
         let rect = rect.filter(|[_, _, w, h]| *w > 0 && *h > 0);
         // A software image can replace a native frame at identical bounds.
         // Hide the old visual in that case, and rebind when D3D comes back.
@@ -245,7 +247,7 @@ impl Surface {
         });
         let placement = rect.map(|r| (r, (viewport_top - r[1]).clamp(0, r[3])));
         if placement == self.placed {
-            return;
+            return false;
         }
         self.placed = placement;
         if let Some(p) = &mut self.presenter {
@@ -271,6 +273,11 @@ impl Surface {
                 layer.hide();
             }
         }
+        if self.presenter.is_none() && self.picture.as_ref().is_some_and(|p| p.image.is_none()) {
+            self.picture = None;
+            return true;
+        }
+        false
     }
 
     pub fn retire(mut self, window: &mut Window) {
@@ -290,7 +297,9 @@ impl Surface {
     }
 
     pub fn receive(&mut self, slot: Arc<PictureSlot>, window: &mut Window) {
-        if let Some(picture) = self.pending.take(&slot) {
+        if let Some(picture) = self.pending.take(&slot)
+            && (picture.image.is_some() || self.presenter.is_some())
+        {
             self.replace(Some(picture), window);
         }
     }
@@ -643,7 +652,11 @@ mod tests {
             placed: None,
             glass: Glass::default(),
         };
-        let (a, b) = (surface(), surface());
+        let (mut a, b) = (surface(), surface());
+        a.picture = Some(picture(1));
+        assert!(a.place(Some([0, 0, 640, 480]), 0));
+        assert!(a.picture.is_none());
+        assert!(!a.place(Some([0, 0, 640, 480]), 0));
         assert!(media.start_decoder(MAX_STREAMS, &a, None).is_err());
         media.start_decoder(0, &a, Some(5)).unwrap();
         media.start_decoder(1, &b, None).unwrap();

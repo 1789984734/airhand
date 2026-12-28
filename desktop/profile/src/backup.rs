@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::devices::{ConnectionPreferences, MAX_DEVICES, StoredViewStyle};
+use crate::devices::{ConnectionPreferences, MAX_DEVICES, ViewStyle};
 use crate::{Device, Profile, storage, validate_saved_devices};
 
 #[cfg(windows)]
@@ -38,7 +38,7 @@ struct Record {
     swap_ctrl_command: bool,
     auto_privacy: bool,
     auto_host_mute: bool,
-    view_style: Option<StoredViewStyle>,
+    view_style: Option<ViewStyle>,
     virtual_display: Option<VirtualDisplaySettings>,
     virtual_layout: Vec<VirtualMonitor>,
     connection: ConnectionPreferences,
@@ -74,7 +74,7 @@ impl From<&Device> for Record {
             swap_ctrl_command: d.swap_ctrl_command,
             auto_privacy: d.auto_privacy,
             auto_host_mute: d.auto_host_mute,
-            view_style: d.view_style.map(Into::into),
+            view_style: d.view_style,
             virtual_display: d.virtual_display,
             virtual_layout: d.virtual_layout.clone(),
             connection: d.connection,
@@ -103,7 +103,7 @@ impl From<Record> for Device {
             swap_ctrl_command: d.swap_ctrl_command,
             auto_privacy: d.auto_privacy,
             auto_host_mute: d.auto_host_mute,
-            view_style: d.view_style.map(Into::into),
+            view_style: d.view_style,
             virtual_display: d.virtual_display,
             virtual_layout: d.virtual_layout,
             connection: d.connection,

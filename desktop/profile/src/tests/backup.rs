@@ -111,24 +111,18 @@ fn portable_json_retains_preferences_but_never_credentials_or_trust() {
 }
 
 #[test]
-fn previous_zoom_limits_import_as_fit_without_discarding_the_device() {
+fn native_size_is_preserved_across_export_and_import() {
     let dir = TempDir::new().unwrap();
     let mut source = open(&dir);
     source.save_devices(vec![saved()]).unwrap();
     let path = path(&dir);
     source.export_devices(&path).unwrap();
-    let mut backup: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let scale = &mut backup["devices"][0]["viewStyle"]["percent"];
-    assert_eq!(*scale, 100);
-    *scale = json!(150);
-    fs::write(&path, serde_json::to_vec(&backup).unwrap()).unwrap();
+    let backup: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(backup["devices"][0]["viewStyle"], "native");
     let target = TempDir::new().unwrap();
     let mut dest = open(&target);
     assert_eq!(dest.import_exported_devices(&path).unwrap(), 1);
-    assert_eq!(
-        open(&target).devices[0].view_style,
-        Some(ViewStyle::LocalFit)
-    );
+    assert_eq!(open(&target).devices[0].view_style, Some(ViewStyle::Native));
 }
 
 #[test]
@@ -273,7 +267,7 @@ fn invalid_unknown_oversize_or_partial_backups_are_rejected_before_any_addition(
         ("/devices/1/name", json!("embedded\ncontrol")),
         ("/devices/1/lastUsed", json!(-1)),
         ("/devices/1/mouse", json!("bad")),
-        ("/devices/0/viewStyle/percent", json!(333)),
+        ("/devices/0/viewStyle", json!("zoom")),
         ("/devices/0/quality/fps", json!(0)),
         ("/devices/0/virtualDisplay/scale", json!(29)),
         ("/devices/0/virtualLayout/0/settings/width", json!(0)),

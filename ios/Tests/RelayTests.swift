@@ -218,5 +218,23 @@ final class RelayTests: XCTestCase {
         saved.restore(desk)
         XCTAssertEqual(saved.devices(on: work), [laptop])
         XCTAssertEqual(saved.devices(on: home), [desk])
+        saved.connected(server: home, code: code, name: "Replacement", os: "", resume: "fresh", hostKey: "new")
+        saved.restore(desk)
+        XCTAssertEqual(DeviceStore(file: file).get(desk.id)?.hostKey, "new")
+    }
+
+    func testFailedDeviceDeletionRetriesTheCurrentList() throws {
+        let file = "devices-\(UUID().uuidString).json"
+        defer { SharedStore.remove(file) }
+        let store = DeviceStore(file: file)
+        try FileManager.default.createDirectory(at: SharedStore.url(file), withIntermediateDirectories: false)
+        store.connected(server: home, code: "123456", name: "Desk", os: "Windows", resume: "", hostKey: nil)
+        store.clear()
+        XCTAssertTrue(store.unsaved)
+        SharedStore.remove(file)
+        store.retrySave()
+        XCTAssertFalse(store.unsaved)
+        let list = try XCTUnwrap(try SharedStore.existing(file, as: [SavedDevice].self))
+        XCTAssertTrue(list.isEmpty)
     }
 }

@@ -1581,6 +1581,15 @@ impl InputEvent {
         *events = out;
     }
 
+    /// A display reassignment invalidates screen input, not gamepad state.
+    /// ReleaseAll must reach both devices even in the middle of a switch.
+    pub fn independent_of_view(&self) -> bool {
+        matches!(
+            self,
+            Self::Gamepad { .. } | Self::GamepadRemoved { .. } | Self::ReleaseAll
+        )
+    }
+
     /// 事件里的枚举值都认识（对方版本新增的按钮、触摸阶段、系统操作不认识），手柄的序号在范围里。
     /// 不认识的事件被控端不执行
     pub fn understood(&self) -> bool {

@@ -95,6 +95,7 @@ import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateProblem
 import app.airhand.android.core.UpdateState
 import app.airhand.android.data.AppLanguage
+import app.airhand.android.data.Lan
 import app.airhand.android.core.RoutePolicy
 import app.airhand.android.data.Relay
 import app.airhand.android.data.Settings
@@ -135,7 +136,8 @@ internal enum class SettingsCategory(val label: Int) {
 }
 
 /** 改本机名会重建所有连接，不是改某台服务器的备注。 */
-internal fun AirhandApp.canRenameDevice() = !HostState.value.running && settings.value.relays.none { serverInUse(it.server) }
+internal fun AirhandApp.canRenameDevice() = !HostState.value.running && !serverInUse(Lan.SERVER) &&
+    settings.value.relays.none { serverInUse(it.server) }
 
 /** 分类始终可见，不用退回目录再切换。连接错误和崩溃提示直接定位到相关页。 */
 @Composable
@@ -483,7 +485,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
             onDismiss = { dialog = null },
             onConfirm = {
                 dialog = null
-                app.devices.clear()
+                app.clearDevices()
             },
         )
     }

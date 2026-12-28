@@ -214,7 +214,7 @@ class TerminalSession(
         if (name.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = name
         if (os.isNotBlank()) hostOs.value = os
         // 和桌面一样：画质这些远程画面的偏好不动，只记下这台电脑和重连凭证
-        app.devices.connected(server, code, name, os, resume, hostKey)
+        app.devices.connected(server, code, name, os, resume, hostKey) { !closed }
         ui {
             if (handle != h || sid != connectedSid) return@ui
             if (initialTerminals.waiting) {

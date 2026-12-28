@@ -373,7 +373,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     val scan = rememberLanScanner(snackbar) { target ->
         if (lan && stillSelected() && !formBusy) {
             edit(target)
-            submit(target)
+            focus.clearFocus()
         }
     }
 
@@ -765,7 +765,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             onConfirm = {
                 deleting = null
                 val removed = d
-                app.devices.delete(d.id)
+                app.deleteDevice(d.id)
                 scope.launch {
                     val r = snackbar.showSnackbar(ctx.getString(R.string.device_deleted), ctx.getString(R.string.undo), withDismissAction = true)
                     if (r == SnackbarResult.ActionPerformed) app.devices.restore(removed)

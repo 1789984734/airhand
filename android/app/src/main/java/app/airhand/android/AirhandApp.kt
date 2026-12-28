@@ -33,6 +33,12 @@ import app.airhand.android.data.ShortcutStore
 import app.airhand.android.data.relay
 import app.airhand.android.data.withSharing
 import app.airhand.android.host.HostService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,6 +91,16 @@ class AirhandApp : Application() {
         settings = SettingsStore(this)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) updateLanguageResources()
         devices = DeviceStore(this)
+        // Keep retrying while the host is sharing, even with no Activity.
+        CoroutineScope(Dispatchers.IO).launch {
+            combine(settings.unsaved, devices.unsaved) { a, b -> a || b }.collectLatest { dirty ->
+                while (dirty && (settings.unsaved.value || devices.unsaved.value)) {
+                    delay(5_000)
+                    settings.retrySave()
+                    devices.retrySave()
+                }
+            }
+        }
         hostCodes = HostCodeStore(settings)
         pairing = PairingStore(settings)
         games = GameStore(this)
@@ -174,6 +190,18 @@ class AirhandApp : Application() {
         s.close()
         _terminals.value -= s
         if (_terminal.value === s) _terminal.value = null
+    }
+
+    fun deleteDevice(id: String) {
+        _session.value?.takeIf { it.deviceId == id }?.let { endSession(it) }
+        _terminals.value.filter { it.deviceId == id }.forEach(::endTerminal)
+        devices.delete(id)
+    }
+
+    fun clearDevices() {
+        endSession()
+        _terminals.value.forEach(::endTerminal)
+        devices.clear()
     }
 
     fun setSharing(server: String, enabled: Boolean) {

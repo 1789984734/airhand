@@ -13,6 +13,10 @@ final class AppModel {
             guard !readingProfile, settings != oldValue else { return }
             do {
                 let snapshot = try HostStore.shared.transaction { state in
+                    // The extension can start after the settings form opened.
+                    if settings.deviceName != oldValue.deviceName && state.live.isLive {
+                        return (state.settings, state.live)
+                    }
                     state.apply(settings, replacing: oldValue)
                     return (state.settings, state.live)
                 }
@@ -20,6 +24,7 @@ final class AppModel {
             } catch {
                 readProfile(oldValue, live: hostLive)
                 Log.warn("Can't save settings: \(error)")
+                show(L.t("settings_save_failed"))
                 return
             }
             let hostChanged = oldValue.deviceName != settings.deviceName || oldValue.relays != settings.relays
@@ -114,7 +119,10 @@ final class AppModel {
         }
         IPC.observe(IPC.hostLive) { [weak self] in self?.refreshHost() }
         // 扩展被系统停掉时来不及说：隔一会儿看一下状态是不是太旧了
-        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.refreshHost() }
+        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            self?.devices.retrySave()
+            self?.refreshHost()
+        }
     }
 
     /// 扩展只能新增该地址的首次信任记录，不回写 App 的选择、名称或其它设置。
@@ -367,6 +375,7 @@ final class AppModel {
     // ───────────────────────────── 共享本机 ─────────────────────────────
 
     var sharing: Bool { hostLive?.isLive == true }
+    var canRenameDevice: Bool { !sharing && session == nil && terminals.isEmpty }
 
     /// 开关只修改期望的注册集合，从不在 App 里启动共享。
     func setSharing(_ server: String, enabled: Bool, broadcast: String?, token: String?, lanPort: Int? = nil) {

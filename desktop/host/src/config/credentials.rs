@@ -139,21 +139,10 @@ pub fn save_code(server: &str, code: Option<Reclaim>) -> Result<()> {
     })
 }
 
-pub fn save_host_key(server: &str, key: &[u8; 32]) -> Result<()> {
+/// An identity and its grants must survive (or fail) together. A delayed
+/// retry must not transfer grants to a replacement identity.
+pub fn save_security(server: &str, key: &[u8; 32], state: &PairingState) -> Result<()> {
     ensure!(*key != [0; 32], "invalid host identity");
-    edit(|doc| {
-        let relay = active_host(doc, server)?;
-        let host = relay.entry("host").or_insert_with(toml_edit::table);
-        if let Some(old) = host.get("key") {
-            ensure!(open_key(server, old)? == *key, "host identity changed");
-        } else {
-            host["key"] = value(secret::seal_bytes(server, key, secret::Kind::HostKey)?);
-        }
-        Ok(())
-    })
-}
-
-pub fn save_pairing_state(server: &str, state: &PairingState) -> Result<()> {
     ensure!(
         airhand_proto::parse_pairing(&state.code).is_some(),
         "invalid host pairing code"
@@ -165,6 +154,11 @@ pub fn save_pairing_state(server: &str, state: &PairingState) -> Result<()> {
     edit(|doc| {
         let relay = active_host(doc, server)?;
         let host = relay.entry("host").or_insert_with(toml_edit::table);
+        if let Some(old) = host.get("key") {
+            ensure!(open_key(server, old)? == *key, "host identity changed");
+        } else {
+            host["key"] = value(secret::seal_bytes(server, key, secret::Kind::HostKey)?);
+        }
         host["pairing"] = value(secret::seal_bytes(
             server,
             state.code.as_bytes(),

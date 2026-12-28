@@ -88,6 +88,7 @@ import app.airhand.android.data.SettingsStore
 import app.airhand.android.data.relay
 import app.airhand.android.data.selectRelay
 import app.airhand.android.ui.AirhandActivity
+import app.airhand.android.ui.StorageWarning
 import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Logo
 import app.airhand.android.ui.Messages
@@ -125,7 +126,10 @@ class TvActivity : AirhandActivity() {
                 var settings by remember { mutableStateOf(false) }
                 // Surface 提供文字的默认颜色（深色背景上的浅色字）
                 Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
-                    if (settings) TvSettings(onBack = { settings = false }) else TvHome(onSettings = { settings = true })
+                    Column {
+                        StorageWarning()
+                        if (settings) TvSettings(onBack = { settings = false }) else TvHome(onSettings = { settings = true })
+                    }
                 }
             }
         }
@@ -226,8 +230,7 @@ private fun TvHome(onSettings: () -> Unit) {
         val i = devices.indexOfFirst { it.id == d.id }
         val rest = devices.filter { it.id != d.id }
         // 正在连接 / 等它上线：先停下（不然连上时又会被记进来）
-        if (session?.deviceId == d.id) app.endSession(session)
-        app.devices.delete(d.id)
+        app.deleteDevice(d.id)
         cardFocus.remove(d.code)
         refocus = rest.getOrNull(i.coerceIn(0, (rest.size - 1).coerceAtLeast(0)))?.code ?: ""
     }

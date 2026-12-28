@@ -177,55 +177,18 @@ impl std::fmt::Debug for Device {
 
 /// Display in the window, independently of the encoder's resolution cap.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[serde(from = "StoredViewStyle", into = "StoredViewStyle")]
+#[serde(rename_all = "camelCase")]
 pub enum ViewStyle {
     #[default]
     LocalFit,
     Native,
 }
 
-// Keep the profile and strict backup schema readable. Only the old 100%
-// choice meant actual pixels; other former limits fall back to fitting.
-#[derive(Serialize, Deserialize, Clone, Copy)]
-#[serde(tag = "mode", rename_all = "camelCase", deny_unknown_fields)]
-pub(super) enum StoredViewStyle {
-    LocalFit,
-    Native {
-        #[serde(deserialize_with = "stored_percent")]
-        percent: u16,
-    },
-}
-
-fn stored_percent<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
-    match u16::deserialize(d)? {
-        n @ (50 | 75 | 100 | 150 | 200 | 250 | 300 | 350 | 400) => Ok(n),
-        _ => Err(serde::de::Error::custom("invalid display scale")),
-    }
-}
-
-impl From<StoredViewStyle> for ViewStyle {
-    fn from(value: StoredViewStyle) -> Self {
-        match value {
-            StoredViewStyle::Native { percent: 100 } => Self::Native,
-            _ => Self::LocalFit,
-        }
-    }
-}
-
-impl From<ViewStyle> for StoredViewStyle {
-    fn from(value: ViewStyle) -> Self {
-        match value {
-            ViewStyle::Native => Self::Native { percent: 100 },
-            ViewStyle::LocalFit => Self::LocalFit,
-        }
-    }
-}
-
 fn custom_display(settings: &VirtualDisplaySettings) -> bool {
     settings.valid() && *settings != VirtualDisplaySettings::default()
 }
 
-/// 旧配置与备份只接受这两个非空值。
+/// 自动模式不另存值。
 fn mouse_mode(s: &str) -> Option<&'static str> {
     match s.trim() {
         "desktop" => Some("desktop"),

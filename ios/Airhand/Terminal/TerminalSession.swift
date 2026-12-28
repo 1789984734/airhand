@@ -259,12 +259,13 @@ final class TerminalSession {
         let r = resume ?? ""
         let key = hostKey
         ui {
+            guard self.handle == h, self.sid == Int64(s),
+                  self.app?.terminals.contains(where: { $0 === self }) == true else { return }
             self.safety = safety?.isEmpty == false ? safety : nil
             if !name.isEmpty, self.saved?.alias.isEmpty != false { self.hostName = name }
             if !os.isEmpty { self.hostOs = os }
             // 和桌面一样：只记下这台电脑和重连凭证
             self.app?.devices.connected(server: self.server, code: self.code, name: name, os: os, resume: r, hostKey: key)
-            guard self.handle == h, self.sid == Int64(s) else { return }
             if self.initialTerminals.waiting {
                 self.waitForOpen(self.active)
             } else if self.initialTerminals.shouldReopen(self.nextTerm) {

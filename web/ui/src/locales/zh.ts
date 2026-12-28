@@ -161,6 +161,7 @@ export default {
   "devices.noMatch": "没有匹配的设备",
   "devices.rename": "重命名",
   "devices.forget": "移除设备",
+  "devices.disconnectAndForget": "断开此设备的所有会话并移除",
   "devices.removed": "已移除 {name}",
   "devices.undo": "撤销",
   "devices.open": "已打开",

@@ -163,13 +163,18 @@ impl Remote {
             .flex()
             .items_center()
             .justify_center();
+        let mut lost = Vec::new();
         for (i, surface) in self.surfaces.iter_mut().enumerate() {
             let Some(surface) = surface else { continue };
             let Some(rect) = self.tiles[i].filter(|r| r.intersection(viewport).is_some()) else {
                 surface.place(None, top);
                 continue;
             };
-            surface.place(Some(rect.pixels(scale)), top);
+            if surface.place(Some(rect.pixels(scale)), top) {
+                self.tiles[i] = None;
+                lost.push(i as u8);
+                continue;
+            }
             if let Some(image) = surface.picture.as_ref().and_then(|p| p.image.clone()) {
                 el = el.child(
                     div()
@@ -180,6 +185,14 @@ impl Remote {
                         .h(px(rect.height))
                         .child(img(image).object_fit(ObjectFit::Fill).size_full()),
                 );
+            }
+        }
+        if !lost.is_empty()
+            && let Some(sid) = self.sid()
+        {
+            self.release();
+            for stream in lost {
+                self.send(Command::Keyframe { sid, stream });
             }
         }
         if self.tiles.iter().all(Option::is_none) {

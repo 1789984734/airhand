@@ -155,6 +155,7 @@ const en: Record<MsgKey, Msg> = {
   "devices.noMatch": "No matching devices",
   "devices.rename": "Rename",
   "devices.forget": "Remove device",
+  "devices.disconnectAndForget": "Disconnect all sessions for this device and remove it",
   "devices.removed": "Removed {name}",
   "devices.undo": "Undo",
   "devices.open": "Open",

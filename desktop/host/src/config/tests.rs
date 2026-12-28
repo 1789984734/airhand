@@ -19,7 +19,7 @@ pub(super) fn file_test() -> MutexGuard<'static, ()> {
     guard
 }
 
-fn with_file(text: &str, test: impl FnOnce(&Path)) {
+pub(crate) fn with_file(text: &str, test: impl FnOnce(&Path)) {
     let _guard = file_test();
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("host");
@@ -51,7 +51,7 @@ fn change(
     })
 }
 
-fn saved() -> Vec<SavedRelay> {
+pub(crate) fn saved() -> Vec<SavedRelay> {
     validate_host(&read_text().unwrap()).unwrap().1.relays
 }
 
@@ -75,10 +75,6 @@ fn lan_is_opt_in_and_persists_without_a_relay_or_a_control_code() {
                 replacement,
             })
         };
-        assert!(save_host_key(NAMESPACE, &[7; 32]).is_err());
-        set_lan(off, on).unwrap();
-        assert!(set_lan(off, on).is_err());
-        assert!(save_code(NAMESPACE, None).is_err());
         let state = PairingState {
             code: "000123".into(),
             locked: true,
@@ -88,10 +84,13 @@ fn lan_is_opt_in_and_persists_without_a_relay_or_a_control_code() {
                 since: 1000,
             }],
         };
-        save_host_key(NAMESPACE, &[7; 32]).unwrap();
-        save_pairing_state(NAMESPACE, &state).unwrap();
+        assert!(save_security(NAMESPACE, &[7; 32], &state).is_err());
+        set_lan(off, on).unwrap();
+        assert!(set_lan(off, on).is_err());
+        assert!(save_code(NAMESPACE, None).is_err());
+        save_security(NAMESPACE, &[7; 32], &state).unwrap();
         set_lan(on, off).unwrap();
-        assert!(save_pairing_state(NAMESPACE, &state).is_err());
+        assert!(save_security(NAMESPACE, &[7; 32], &state).is_err());
         let enabled = LanSettings {
             enabled: true,
             ..off
@@ -109,7 +108,11 @@ fn lan_is_opt_in_and_persists_without_a_relay_or_a_control_code() {
         let server = "lan:4433";
         let host = relay(server);
         change(server, None, Some(&host)).unwrap();
-        save_host_key(server, &[9; 32]).unwrap();
+        let other = PairingState {
+            code: "908172".into(),
+            ..Default::default()
+        };
+        save_security(server, &[9; 32], &other).unwrap();
         assert_eq!(read().relays[0].security.key, Some([9; 32]));
         assert!(read().relays[0].security.pairing.paired.is_empty());
         change(server, Some(&host), None).unwrap();
@@ -667,11 +670,10 @@ fn security_state_roundtrip_and_survives_regeneration() {
             }],
         };
         for (server, n) in [(b, 2), (a, 1)] {
-            save_host_key(server, &[n; 32]).unwrap();
-            save_pairing_state(server, &state(n)).unwrap();
+            save_security(server, &[n; 32], &state(n)).unwrap();
             save_code(server, Some(code(n))).unwrap();
         }
-        assert!(save_host_key(a, &[2; 32]).is_err());
+        assert!(save_security(a, &[2; 32], &state(2)).is_err());
         let first = store(&one);
         first.try_save(a, [7; 32]).unwrap();
         let disabled = HostRelay {
@@ -681,9 +683,8 @@ fn security_state_roundtrip_and_survives_regeneration() {
         change(a, Some(&one), Some(&disabled)).unwrap();
         let stale_writes = || {
             let before = read_text().unwrap();
-            assert!(save_host_key(a, &[1; 32]).is_err());
             assert!(save_code(a, None).is_err());
-            assert!(save_pairing_state(a, &state(3)).is_err());
+            assert!(save_security(a, &[1; 32], &state(3)).is_err());
             assert!(first.try_save(a, [7; 32]).is_err());
             assert_eq!(read_text().unwrap(), before);
         };
@@ -705,7 +706,7 @@ fn security_state_roundtrip_and_survives_regeneration() {
             code: "731205".into(),
             ..Default::default()
         };
-        save_pairing_state(a, &next).unwrap();
+        save_security(a, &[1; 32], &next).unwrap();
         let entries = saved();
         assert_eq!(entries[0].code, None);
         assert_eq!(entries[0].security.pairing, next);
@@ -749,7 +750,7 @@ future_peer = 4
         let server = "original:4433";
         let mut state = saved().remove(0).security.pairing;
         state.code = "482913".into();
-        save_pairing_state(server, &state).unwrap();
+        save_security(server, &[9; 32], &state).unwrap();
         save_code(server, None).unwrap();
         save_lock_on_end(true).unwrap();
         let new = relay("extra:4433");

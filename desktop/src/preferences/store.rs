@@ -18,7 +18,6 @@ const SETTINGS: &str = "settings.json";
 const WINDOW: &str = "window.json";
 const KEYMAPS: &str = "keymaps.json";
 const KEYMAP_LIMIT: u64 = 1024 * 1024;
-const LEGACY_WALLPAPER: &str = "wallpaper.png";
 const JSON_LIMIT: u64 = 64 * 1024;
 
 type Job = Box<dyn FnOnce(&DesktopPaths) + Send>;
@@ -195,8 +194,6 @@ pub(super) fn reset(paths: &DesktopPaths) -> Result<Settings> {
     let defaults = Settings::defaults();
     defaults.save(dir)?;
     remove(&dir.join(WINDOW))?;
-    // Only an explicit reset may discard a previous version's private copy.
-    remove(&dir.join(LEGACY_WALLPAPER))?;
     Ok(defaults)
 }
 
@@ -302,8 +299,7 @@ mod tests {
         assert!(!p.preferences.join(WINDOW).exists());
         let saved = br#"{
             "appearance": {"language":"zh","theme":"light"},
-            "toolbar": {"edge":"bottom","pinned":false},
-            "wallpaper": {"preset":"quartz"}
+            "toolbar": {"edge":"bottom","pinned":false}
         }"#;
         let file = p.preferences.join(SETTINGS);
         fs::write(&file, saved).unwrap();
@@ -316,7 +312,6 @@ mod tests {
             br#"{"width":1234,"height":900}"#,
         )
         .unwrap();
-        write_new(&p.preferences.join(LEGACY_WALLPAPER), b"old copy").unwrap();
         let untouched = [
             p.controller.join("profile.dat"),
             p.host.join("untouched"),
@@ -331,22 +326,24 @@ mod tests {
         assert_eq!(settings.appearance.theme, Theme::System);
         assert_eq!(settings.toolbar, Toolbar::default());
         assert!(!p.preferences.join(WINDOW).exists());
-        assert!(!p.preferences.join(LEGACY_WALLPAPER).exists());
         for file in untouched {
             assert_eq!(fs::read(file).unwrap(), b"keep");
         }
     }
 
     #[test]
-    fn old_styles_are_ignored_but_motion_and_toolbar_survive_the_next_edit() {
+    fn motion_and_toolbar_survive_theme_edits() {
         let tmp = tempfile::tempdir().unwrap();
         let paths = DesktopPaths::isolated(tmp.path()).unwrap();
         let file = paths.preferences.join(SETTINGS);
-        write_new(&file, br#"{
-            "appearance":{"language":"zh","theme":"dark","look":{"motion":false,"opacity":90,"accent":"violet"}},
-            "wallpaper":"custom",
+        write_new(
+            &file,
+            br#"{
+            "appearance":{"language":"zh","theme":"dark","reduce_motion":true},
             "toolbar":{"edge":"left","pinned":false}
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         let before = load_or_create(&paths).unwrap();
         assert_eq!(before.appearance.theme, Theme::Dark);
         assert!(before.appearance.reduce_motion);
@@ -355,9 +352,6 @@ mod tests {
         assert_eq!(after.appearance.language, Lang::Zh);
         assert!(after.appearance.reduce_motion);
         assert_eq!(after.toolbar, before.toolbar);
-        let json: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
-        assert!(json.get("wallpaper").is_none());
-        assert!(json["appearance"].get("look").is_none());
     }
 
     #[tokio::test]
