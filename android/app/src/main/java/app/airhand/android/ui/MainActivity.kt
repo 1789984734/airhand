@@ -195,13 +195,14 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         },
     ) { padding ->
         val m = Modifier.padding(padding)
+        val openServers = {
+            category = SettingsCategory.NETWORK_DEVICE
+            onTab(MainActivity.TAB_SETTINGS)
+        }
         when (tab) {
-            MainActivity.TAB_SHARE -> ShareTab(m, snackbar)
+            MainActivity.TAB_SHARE -> ShareTab(m, snackbar, openServers)
             MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar, category) { category = it }
-            else -> ConnectTab(m, snackbar, onOpenSettings = {
-                category = SettingsCategory.NETWORK_DEVICE
-                onTab(MainActivity.TAB_SETTINGS)
-            })
+            else -> ConnectTab(m, snackbar, openServers)
         }
     }
 }

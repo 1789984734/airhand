@@ -428,10 +428,19 @@ impl RemoteFile {
             }
             r.next_fetch = r.next_fetch.wrapping_add(1).max(1);
             let fetch = r.next_fetch;
+            let opener = self
+                .inner
+                .transport
+                .lock()
+                .unwrap()
+                .as_ref()
+                .ok_or(FileError::Closed)?
+                .keys
+                .opener(fetch);
             r.slots.insert(
                 fetch,
                 Slot {
-                    opener: Some(self.inner.keys.opener(fetch)),
+                    opener: Some(opener),
                     tx,
                     expected: self.size - self.pos,
                 },

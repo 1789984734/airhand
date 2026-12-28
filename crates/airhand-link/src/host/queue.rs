@@ -1,4 +1,4 @@
-//! 被控端发给控制端的消息队列（有界），和控制端的命令队列一样建在 [`crate::queue`] 上：
+//! 被控端发给控制端的消息队列（有界），和控制端的命令队列一样建在 `crate::queue` 上：
 //!
 //! * **走哪条通道由消息决定**（[`HostMsg::lane`]）：发的一方只管 [`Outbox::send`]，不用自己挑控制通道还是大块通道。
 //!   大的消息（剪贴板、光标形状）在大块通道上排队，挡不住控制消息；
@@ -294,8 +294,7 @@ mod tests {
     fn displays(name: &str) -> HostMsg {
         HostMsg::Displays {
             displays: vec![display(name)],
-            current: 0,
-            shown: vec![0],
+            shown: vec![airhand_proto::session::DisplayStream::initial(0)],
         }
     }
 
@@ -305,12 +304,11 @@ mod tests {
             os: "test".into(),
             version: "0".into(),
             displays: vec![display(name)],
-            current_display: 0,
             codecs: vec![],
             platform: Platform::Linux,
             touch: false,
             actions: vec![],
-            shown: vec![0],
+            shown: vec![airhand_proto::session::DisplayStream::initial(0)],
             streams: 1,
         })
     }
