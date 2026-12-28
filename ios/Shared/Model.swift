@@ -2,20 +2,38 @@ import Foundation
 
 /// 视频编码格式，与 Rust 的 `airhand_proto::session::Codec` 对应（JSON 里是 `wire`，媒体包头里是 `id`）
 enum Codec: Int, CaseIterable, Codable, Identifiable {
-    case h264 = 0, h265 = 1, av1 = 2
+    case h264 = 0, h265 = 1, av1 = 2, riv = 4
 
     var id: Int { rawValue }
-    var wire: String { ["h264", "h265", "av1"][rawValue] }
-    var label: String { ["H.264", "H.265 / HEVC", "AV1"][rawValue] }
-    var short: String { ["H.264", "HEVC", "AV1"][rawValue] }
-
-    static func fromWire(_ s: String?) -> Codec? {
-        guard let s else { return nil }
-        return allCases.first { $0.wire.caseInsensitiveCompare(s) == .orderedSame }
+    var wire: String {
+        switch self {
+        case .h264: return "h264"
+        case .h265: return "h265"
+        case .av1: return "av1"
+        case .riv: return "riv"
+        }
+    }
+    var label: String { self == .h265 ? "H.265 / HEVC" : short }
+    var short: String {
+        switch self {
+        case .h264: return "H.264"
+        case .h265: return "HEVC"
+        case .av1: return "AV1"
+        case .riv: return "RIV"
+        }
+    }
+    var rivBit: UInt8 {
+        switch self {
+        case .av1: return 4
+        case .h265: return 8
+        case .h264: return 16
+        case .riv: return 0
+        }
     }
 
-    /// 压缩率从高到低（与桌面控制台相同：AV1 > HEVC > H.264）
-    static let priority: [Codec] = [.av1, .h265, .h264]
+    static func fromWire(_ s: String?) -> Codec? { allCases.first { $0.wire == s } }
+
+    static let priority: [Codec] = [.riv, .av1, .h265, .h264]
 }
 
 /// 画质设置，与 `QualitySettings` 对应
@@ -24,14 +42,17 @@ struct Quality: Equatable {
     var kbps: Int
     var maxShort: Int
     var adaptive = true
-    var codec: Codec = .h264
+    var codec: Codec = .riv
+    var rivVideoMask: UInt8 = 0
 
     var json: JSON {
-        ["fps": fps, "bitrateKbps": kbps, "maxShort": maxShort, "adaptive": adaptive, "codec": codec.wire]
+        var result: JSON = ["fps": fps, "bitrateKbps": kbps, "maxShort": maxShort, "adaptive": adaptive, "codec": codec.wire]
+        if codec == .riv { result["rivVideoMask"] = Int(rivVideoMask) }
+        return result
     }
 }
 
-/// 画质预设：与桌面控制台（client/src/lib/presets.ts）、Android 相同
+/// 画质预设：与网页控制台（web/ui/src/lib/presets.ts）、Android 相同
 enum Preset: String, CaseIterable, Identifiable {
     case saver, balanced, smooth, hd, native
 
@@ -57,18 +78,10 @@ struct Problem: Equatable, Error {
     var peer: Int? = nil
     var ours: Int? = nil
 
-    /// 对方有意结束，或者要用户来决定（对方的身份变了、要配对码、版本不兼容），不应该自动重连
-    var isFinal: Bool { Problem.final.contains(kind) }
-
     /// 端到端握手的问题：要用户输入配对码
     var needsPairing: Bool {
         ["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"].contains(kind)
     }
-
-    static let final: Set<String> = [
-        "kicked", "codeChanged", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
-        "extensionUnavailable",
-    ]
 
     static func parse(_ o: JSON?) -> Problem {
         guard let o else { return Problem(kind: "failed", detail: "?") }
@@ -171,6 +184,13 @@ struct ExtensionResolution: Hashable {
         wide == landscape ? self : Self(width: height, height: width, follow: follow, position: position)
     }
 
+    func confirmed(_ state: ExtensionState, wide: Bool?, position: ExtensionPosition?) -> Self {
+        guard state == .on else { return self }
+        var size = wide.map { oriented($0) } ?? self
+        if let position { size.position = position }
+        return size
+    }
+
     func selecting(_ mode: ExtensionOrientation, screen: Self) -> Self {
         var size = oriented(mode == .follow ? screen.landscape : mode == .landscape)
         size.follow = mode == .follow
@@ -247,7 +267,6 @@ struct HostHello {
     var os: String
     var version: String
     var displays: [DisplayInfo]
-    var current: Int
     var codecs: [Codec]
     var platform: OsKind
     var touch: Bool

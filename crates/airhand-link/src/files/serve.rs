@@ -476,8 +476,13 @@ async fn send_file(
     if now.size != req.size || mtime_changed {
         return Err(FileError::Changed.into());
     }
+    let (paths, mut sealer) = {
+        let transport = inner.transport.lock().unwrap();
+        let active = transport.as_ref().ok_or(Stop::Cancelled)?;
+        (active.paths.clone(), active.keys.sealer(req.fetch))
+    };
     // 直连通着就走直连；只能走中转时整个公告不能超过服务器的上限
-    let conn = match inner.paths.direct() {
+    let conn = match paths.direct() {
         Some(direct) => direct,
         None => {
             if let Some(limit) = inner.limit {
@@ -489,7 +494,7 @@ async fn send_file(
                     return Err(FileError::TooLarge.into());
                 }
             }
-            inner.paths.relay().clone()
+            paths.primary().clone()
         }
     };
     let s = stream.insert(
@@ -498,7 +503,6 @@ async fn send_file(
             .map_err(|_| Stop::Broken)?,
     );
     write(s, Bytes::copy_from_slice(&req.fetch.to_le_bytes())).await?;
-    let mut sealer = inner.keys.sealer(req.fetch);
     let mut pos = req.offset;
     while pos < req.size {
         // 取的一方给了额度才发（见 airhand_proto::files 的"额度"）

@@ -143,6 +143,28 @@ async fn next_offer(pair: &mut Pair) -> RemoteOffer {
 }
 
 #[tokio::test]
+async fn revoking_clipboard_access_survives_a_viewer_round_trip() {
+    let mut pair = pair(None).await;
+    let data = bytes::Bytes::from_static(b"clipboard");
+    pair.giver.offer_image(data.clone()).unwrap();
+    let old = next_offer(&mut pair).await;
+    pair.taker.set_clipboard_enabled(false);
+    pair.taker.set_paused(true);
+    pair.taker.set_paused(false);
+    assert!(pair.taker.paused());
+    assert!(!old.is_current());
+    pair.taker.set_paused(true);
+    pair.taker.set_clipboard_enabled(true);
+    assert!(pair.taker.paused());
+    pair.taker.set_paused(false);
+    assert!(!pair.taker.paused());
+    assert!(read_all(&mut old.image().unwrap()).await.is_err());
+    pair.giver.offer_image(data.clone()).unwrap();
+    let new = next_offer(&mut pair).await;
+    assert_eq!(read_all(&mut new.image().unwrap()).await.unwrap(), data);
+}
+
+#[tokio::test]
 async fn view_only_revokes_offers_and_resume_requires_a_new_copy() {
     let mut pair = pair(None).await;
     let data = bytes::Bytes::from_static(b"clipboard");
@@ -441,7 +463,26 @@ async fn cancelling_stops_the_giver() {
 
     let mut f = offer.open(item.path.clone(), item.size, item.mtime);
     pair.taker.close();
+    assert!(pair.taker.0.transport.lock().unwrap().is_none());
     assert_eq!(read_all(&mut f).await, Err(FileError::Closed));
+}
+
+#[tokio::test]
+async fn cancelling_the_session_releases_transport_even_with_cached_offers() {
+    let mut pair = pair(None).await;
+    let offer = pair
+        .taker
+        .handle(FileMsg::Offer {
+            clip: 1,
+            items: vec![],
+            png: false,
+        })
+        .unwrap();
+    let task = &mut pair._tasks[1];
+    task.abort();
+    let _ = (&mut task.0).await;
+    assert!(pair.taker.0.transport.lock().unwrap().is_none());
+    assert!(!offer.is_current());
 }
 
 /// 平台的回调线程上用阻塞的读法（会话的运行时在测试的线程上照常跑）
