@@ -353,7 +353,7 @@ impl Local {
                 ServerState::Connecting => (ORANGE, tr("连接服务器中", "Connecting to server")),
                 ServerState::Disconnected { .. } => (ORANGE, tr("未连接服务器", "Server offline")),
             };
-            let mut card = surface().p_5().gap_4().child(
+            let mut card = panel_surface().p_5().gap_4().child(
                 row()
                     .justify_between()
                     .flex_wrap()

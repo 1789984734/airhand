@@ -246,7 +246,7 @@ pub fn backdrop(w: &Window) -> Div {
         ))
 }
 
-pub fn surface() -> Div {
+pub fn panel_surface() -> Div {
     column()
         .flex_none()
         .w_full()
@@ -627,7 +627,7 @@ pub fn note(text: impl Into<SharedString>) -> Div {
 }
 
 pub fn section(icon_name: &'static str, title: &'static str) -> Div {
-    surface()
+    panel_surface()
         .p_5()
         .gap_3()
         .child(section_title(icon_name, title))

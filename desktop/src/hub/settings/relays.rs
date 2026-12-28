@@ -247,7 +247,7 @@ impl Hub {
             .label(tr("添加服务器", "Add relay"))
             .disabled(!can_add)
             .on_click(cx.listener(|this, _, w, cx| this.show_editor(None, None, None, w, cx)));
-        let mut list = surface()
+        let mut list = panel_surface()
             .p_5()
             .gap_3()
             .child(
@@ -421,7 +421,7 @@ impl Hub {
                 }
                 this.navigate(Destination::Local, w, cx);
             }));
-        surface()
+        panel_surface()
             .px_5()
             .py_3()
             .flex_row()

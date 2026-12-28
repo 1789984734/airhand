@@ -297,7 +297,7 @@ impl Local {
                 };
                 this.request_lan(change, w, cx);
             }));
-        let mut card = surface()
+        let mut card = panel_surface()
             .gap_3()
             .p_5()
             .child(

@@ -902,7 +902,7 @@ impl Remote {
                 tr("正在连接", "Connecting"),
             ),
         };
-        let mut panel = surface()
+        let mut panel = panel_surface()
             .w(px(436.))
             .gap_4()
             .p_6()

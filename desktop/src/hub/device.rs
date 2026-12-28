@@ -234,7 +234,7 @@ impl Hub {
             )
             .to_string()
         };
-        let connect = surface()
+        let connect = panel_surface()
             .p_5()
             .gap_4()
             .child(
@@ -501,7 +501,7 @@ impl Hub {
             video_quality::codec_name(quality.codec)
         );
         let expanded = self.advanced || self.bitrate_input.is_some();
-        surface()
+        panel_surface()
             .p_5()
             .gap_3()
             .child(presets)
@@ -1034,18 +1034,18 @@ impl Hub {
         column().gap_4()
             .child(row().gap_3().child(device_badge(&d.os, shade(BLUE), 48.))
                 .child(column().min_w_0().flex_1().gap_1().child(title).child(identity)))
-            .child(surface().p_4().gap_3().child(self.actions(cx))
+            .child(panel_surface().p_4().gap_3().child(self.actions(cx))
                 .child(note(tr(
                 "设备偏好自动保存，下次连接时生效。本次扩展屏尺寸除外。",
                 "Preferences are saved for the next connection, except session-only display sizes.",
             ))))
             .child(self.preference_panel(Some(d),w,cx))
             .children(self.power_panel(d, cx))
-            .child(surface().p_4().child(row().flex_wrap().gap_3().child(footer).child(remove)))
+            .child(panel_surface().p_4().child(row().flex_wrap().gap_3().child(footer).child(remove)))
     }
 
     fn control_options(&self, d: &Device, cx: &mut Context<Self>) -> Div {
-        surface()
+        panel_surface()
             .p_5()
             .gap_3()
             .when(ConnectionMode::Extend.offered(&d.os), |section| {

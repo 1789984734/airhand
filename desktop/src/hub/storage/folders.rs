@@ -287,7 +287,7 @@ impl Entry {
 impl Hub {
     pub(super) fn data_folders(&self, cx: &mut Context<Self>) -> Div {
         let refresh = tr("刷新文件夹和缓存", "Refresh folders and cache");
-        let mut panel = surface().p_5().gap_3().child(
+        let mut panel = panel_surface().p_5().gap_3().child(
             row()
                 .justify_between()
                 .child(section_title("folder-open", tr("用户数据", "User data")))

@@ -216,7 +216,7 @@ impl Hub {
                     })),
             );
         }
-        let mut panel = surface().p_4().gap_3().child(
+        let mut panel = panel_surface().p_4().gap_3().child(
             row()
                 .justify_between()
                 .flex_wrap()

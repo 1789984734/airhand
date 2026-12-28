@@ -774,7 +774,7 @@ pub fn page(cx: &App) -> Div {
     } else {
         tr("已使用 GitHub 加速源", "GitHub proxy enabled")
     };
-    let mut page = surface().p_5().gap_3().child(
+    let mut page = panel_surface().p_5().gap_3().child(
         row()
             .flex_wrap()
             .justify_between()
