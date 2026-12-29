@@ -232,7 +232,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const videoProblem = s.cameraError || (s.cameraState && !["available", "ready", "streaming"].includes(s.cameraState));
   const videoLabel = t(s.cameraEnabled ? "camera.sharing" : "camera.title");
   const notice = s.privacyWarning ? privacyHint(s) : s.notice && noticeText(s.notice, s.hostPlatform);
-  const privacyLabel = s.privacyState === "screenOnly" ? t("privacy.screenOnly")
+  const privacyLabel = s.privacyState === "screenOnly" ? t(s.hostPlatform === "mac" ? "privacy.screenOnlyMac" : "privacy.screenOnly")
     : s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy");
   const detachedApp = s.application && s.isPopped(0);
   useEffect(() => {
@@ -1094,7 +1094,7 @@ function privacyHint(s: RemoteSession): string {
     case "on":
       return t("privacy.on");
     case "screenOnly":
-      return t("privacy.screenOnly");
+      return t(mac ? "privacy.screenOnlyMac" : "privacy.screenOnly");
     case "failed":
       return t("privacy.failed", { detail: s.privacyDetail ?? "—" });
     default:
