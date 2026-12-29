@@ -392,13 +392,33 @@ mod tests {
             #[n(3)]
             os: String,
         }
-        #[derive(minicbor::Decode)]
+        #[derive(minicbor::Encode, minicbor::Decode)]
         struct LegacyServerHello {
             #[n(0)]
             version: u16,
+            #[n(1)]
+            file_limit: Option<u64>,
+            #[n(2)]
+            observed: Option<std::net::SocketAddr>,
         }
 
-        let mut hello = ClientHello::new(Role::Host, "PC".into(), "W".into());
+        let plain = ClientHello::new(Role::Host, "PC".into(), "W".into());
+        let legacy_plain = LegacyClientHello {
+            version: plain.version,
+            role: plain.role,
+            name: plain.name.clone(),
+            os: plain.os.clone(),
+        };
+        assert_eq!(framing::to_vec(&plain), framing::to_vec(&legacy_plain));
+        let plain_resp = ServerHello::new(None);
+        let legacy_resp = LegacyServerHello {
+            version: plain_resp.version,
+            file_limit: plain_resp.file_limit,
+            observed: plain_resp.observed,
+        };
+        assert_eq!(framing::to_vec(&plain_resp), framing::to_vec(&legacy_resp));
+
+        let mut hello = plain;
         hello.relay_token = Some("private test token".into());
         let wire = framing::to_vec(&hello);
         let old: LegacyClientHello = framing::decode_known(&wire).unwrap();
