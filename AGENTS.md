@@ -9,22 +9,23 @@
 - `origin`：`https://github.com/1789984734/airhand.git`
 - `upstream`：`https://github.com/sqlpxc/airhand.git`
 - `main` 只跟踪上游；所有个人修改只在 `personal` 分支进行，fork 的默认分支固定为 `personal`，让 GitHub 登记个人工作流。
-- 当前个人基线是上游稳定标签 `v0.5.8`（提交 `db86dd4`）。
+- 当前个人基线是上游预发布标签 `v0.6.0-rc.1`（提交 `4959f45`），经用户明确确认本次提前跟进；日常仍只跟确认的稳定标签。
 - 个人补丁保持线性历史，按“剪贴板默认行为、macOS 防窥本机输入、签名发布、维护文档”等独立主题分别提交。
+- 上游 0.6.0 已移除 Tauri `client/`：原生桌面在 `desktop/`（GPUI 界面 `desktop/src`、被控端核心 `desktop/host`、控制器资料 `desktop/profile`、原生设置页 `desktop/src/hub/settings*`），`web/ui` 仅为网页控制台；桌面 Rust 工具链用 `1.100.1`（本机 `cargo +1.100.1`）。
 
 ## 固定的个人行为
 
 - 新建远程会话默认关闭剪贴板同步；用户可以手动开启，重连保留本次选择，仅观看时仍受输入权限限制。
-- 私有中继可选启用 `AIRHAND_RELAY_TOKEN`。macOS / Windows 桌面端和 Android 的主中继、附加中继均在“设置 → 服务器”保存各自密钥；空值保持开放兼容。生产启用前先给全部新版客户端配置相同密钥，再重启服务器启用强制鉴权，避免未更新设备掉线。
+- 私有中继可选启用 `AIRHAND_RELAY_TOKEN`。桌面“设置 → 连接与服务器”中，控制端密钥在服务器编辑页（存 `profile.dat` 的 `relays[].relay_token`），被控端密钥在共享列表每行“准入密钥”按钮（存 `config.toml` 各 `[[relays]]` 的 `relay_token`）；Android 在服务器设置对话框（`relays[].relayToken`），主/附加共享中继均生效，LAN 直连不带；网页控制台服务读环境变量 `AIRHAND_RELAY_TOKEN`。空值保持开放兼容。生产启用前先给全部新版客户端配置相同密钥，再重启服务器启用强制鉴权，避免未更新设备掉线。
 - macOS 防窥默认允许被控 Mac 的本机物理键鼠输入；设置项为“防窥时允许本机键鼠”。进行中的防窥不随设置切换，下一次开启时生效。
-- macOS 被控端防窥放行本机键鼠（`screenOnly`）时，桌面和 Android 控制端只在工具栏/防窥菜单显示状态，不弹顶部常驻黄色警告胶囊；Windows 的 `screenOnly` 顶部警告保持上游行为。Android 防窥菜单在 Mac 上使用独立的 `privacy_screen_only_mac` 文案。
+- macOS 被控端防窥放行本机键鼠（`screenOnly`）时，桌面、网页控制台和 Android 控制端只在工具栏/防窥菜单显示状态，不弹顶部常驻黄色警告胶囊；Windows 的 `screenOnly` 顶部警告保持上游行为。Mac 与 Windows 的 `screenOnly` 文案分开：Android 用 `privacy_screen_only_mac`，网页控制台用 `privacy.screenOnlyMac`。
 - 远程注入输入与本机物理输入必须在事件处理上保持可区分；无论拦截还是放行，本机操作仍要用于结束空闲远程会话的检测。
 - macOS 防窥真正关闭实体显示器是后续独立实验项，本轮不实现；需要先验证恢复路径，不能影响退出防窥后的显示恢复。
 - 通用缺陷修复优先单独向上游提交 PR。上游接受后，在下一次 rebase 中删除重复的个人补丁。
 
 ## 跟随上游更新
 
-只跟随经过确认的稳定标签，不把上游日常提交直接合入个人分支：
+只跟随经过确认的稳定标签，不把上游日常提交直接合入个人分支（预发布标签仅在用户明确授权时跟进）：
 
 ```bash
 git fetch upstream --tags
@@ -34,14 +35,14 @@ git rebase <新稳定tag>
 
 - 不反复执行 `git merge upstream/...` 到 `personal`，也不在 `main` 上开发。
 - 冲突优先保留上游结构，再把个人行为以小补丁重新应用；同步更新相关测试、文案和本文。
-- rebase 后检查准入密钥仍贯通协议、桌面主中继与附加中继、Windows 服务 IPC、Android 主中继与附加中继及服务端。必须复跑信令 v10 固定字节测试和密钥鉴权测试，确保无密钥时的线上格式与旧版完全一致。
+- rebase 后检查准入密钥仍贯通协议（`crates/airhand-proto/src/signal.rs`）、桌面控制器 `profile.dat` 与 `link_for`（缓存键含 token，`desktop/src/workspace/persistence.rs`）、被控端 `[[relays]].relay_token`（`trust.rs::relay_link`）、Windows 服务 IPC（`ToAgent::SetRelayToken` / `RelayTokenEdit`）、Android（`airhand-mobile` 的 `LinkSettings` / `RelayConfig`）、服务端三角色 `broker` 与网页控制台 `web/src/main.rs`。必须复跑信令 v10 固定字节测试和密钥鉴权测试，确保无密钥时的线上格式与旧版完全一致。
 - rebase 后必须重新运行测试，并检查个人行为和签名配置。
 - 提交、推送、创建 PR、打标签和发布均需用户明确授权。rebase 后的推送只允许使用 `git push --force-with-lease origin personal`，禁止普通强制推送。
 
 ## macOS 签名与发布
 
-- Bundle ID 固定为 `app.airhand.client`。
-- 签名身份固定为 `Airhand Personal Code Signing`，配置在 `client/src-tauri/tauri.macos.conf.json`。
+- Bundle ID 固定为 `app.airhand.client`（`packaging/macos/Info.plist` 与 `crates/airhand-paths/src/lib.rs` 的 macOS `DESKTOP_ID`）。
+- 签名身份固定为 `Airhand Personal Code Signing`，默认配置在 `packaging/macos/build.sh`（`AIRHAND_MACOS_SIGNING_IDENTITY`，entitlements 为 `packaging/macos/Entitlements.plist`）；`release.yml` macOS job 负责导入证书、校验 DR 和清理 keychain。
 - 当前证书 SHA-256：`DD:84:16:A8:0A:11:0C:05:4C:C5:04:22:6B:DD:D5:91:E3:50:9D:0A:92:7C:2E:BF:ED:D1:0A:8C:25:64:10:E3`。
 - 当前证书有效期至 2027 年 12 月 22 日。每次发布必须使用同一证书和私钥；换证书会改变 designated requirement，需要重新授予一次 macOS 隐私权限。
 - 不得把签名身份改回 ad-hoc，也不得为不同发布随意更换证书、bundle ID 或更新公钥。
@@ -54,7 +55,7 @@ git rebase <新稳定tag>
 - 可选的更新加速使用 `AIRHAND_UPDATE_PUBLIC_KEY` 和 `AIRHAND_UPDATE_PRIVATE_KEY`；启用后必须始终使用同一密钥对。发布工作流自动把 `AIRHAND_UPDATE_REPO` 设为当前 fork。
 - 本机发布构建也要设置 `AIRHAND_UPDATE_REPO=1789984734/airhand`，以及上游官方发布使用的中转地址和指纹；未设置更新仓库的本地构建不会检查更新。
 - 证书和私钥由用户在“钥匙串访问”中导出为带密码的 `.p12`，再通过 GitHub Actions Secrets 的安全界面配置。不要把私钥、`.p12`、导出密码或更新私钥写入仓库、命令输出、提交、Issue 或 PR。
-- 发布前检查新旧 App 的 `codesign -d -r-` designated requirement 完全一致，并运行 `codesign --verify --deep --strict`。
+- 发布前检查新旧 App（`dist/Airhand.app`）的 `codesign -d -r-` designated requirement 完全一致，并运行 `codesign --verify --deep --strict`。
 - 实际权限保留必须用安装后的旧版到新版升级验证；单元测试和最小 App 签名测试不能替代这一步，也不要为了测试清除用户已有 TCC 授权。
 
 ## Android 签名与发布
@@ -65,8 +66,15 @@ git rebase <新稳定tag>
 
 ## 验证要求
 
-- 前端：`cd client && npm test`。
-- Rust：`cd client/src-tauri && cargo test --lib`。
+- 网页前端：`cd web/ui && npm test`（本机 Node 26 下 `input.test.ts` 有 2 个 Caps Lock 上游固有失败，CI 用 Node 24）。
+- Rust 根工作区：`cargo test --locked --workspace`、`cargo test --locked -p airhand-link --no-default-features`。
+- 原生桌面（Rust `1.100.1`）：
+  - `cargo +1.100.1 check --locked --release --manifest-path desktop/Cargo.toml --workspace --all-targets`
+  - `cargo +1.100.1 test --locked -p airhand-paths`
+  - `cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml --workspace --exclude airhand-host`
+  - `airhand-host` 只跑 `.github/workflows/desktop.yml` 中列出的无硬件 `--lib` 过滤测试（`config::`、`local::`、`runtime::relays::` 等），不无过滤跑整个 `airhand-host --lib`。
+- 打包脚本：`uv run --no-project --with pyyaml python .github/scripts/check-packaging.py`、`node --test .github/scripts/*.test.mjs`、`python3 -m unittest discover -s tools/tests`。
+- Android：`cd android && ANDROID_HOME=$HOME/Library/Android/sdk ./gradlew :app:testDebugUnitTest`。
 - 发布前还要完成真实 macOS 被控会话验证：默认剪贴板行为、防窥时本机键鼠可用、退出防窥恢复正常，以及旧版升级后的权限保留。
 - 不运行会真实黑屏、创建虚拟显示器或拦截键鼠的 ignored 测试，除非用户明确提供安全验证条件。
 - 完成后检查 `git status --short`、`git diff --check` 和完整 diff；清理测试产生的临时文件，不提交构建产物或秘密。
