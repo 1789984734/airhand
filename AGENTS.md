@@ -71,7 +71,7 @@ git rebase <新稳定tag>
 - 原生桌面（Rust `1.100.1`）：
   - `cargo +1.100.1 check --locked --release --manifest-path desktop/Cargo.toml --workspace --all-targets`
   - `cargo +1.100.1 test --locked -p airhand-paths`
-  - `cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml --workspace --exclude airhand-host`
+  - `cargo +1.100.1 test --locked --manifest-path desktop/Cargo.toml --workspace --exclude airhand-host`（本机 `airhand-player` 有 2 个 `riv::tests` alpha 断言失败，相关源码与 `Cargo.lock` 同上游 `v0.6.0-rc.1` 完全一致）
   - `airhand-host` 只跑 `.github/workflows/desktop.yml` 中列出的无硬件 `--lib` 过滤测试（`config::`、`local::`、`runtime::relays::` 等），不无过滤跑整个 `airhand-host --lib`。
 - 打包脚本：`uv run --no-project --with pyyaml python .github/scripts/check-packaging.py`、`node --test .github/scripts/*.test.mjs`、`python3 -m unittest discover -s tools/tests`。
 - Android：`cd android && ANDROID_HOME=$HOME/Library/Android/sdk ./gradlew :app:testDebugUnitTest`。

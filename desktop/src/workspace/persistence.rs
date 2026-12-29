@@ -214,12 +214,13 @@ mod tests {
     fn changing_only_a_relay_token_replaces_its_link() {
         let root = tempfile::tempdir().unwrap();
         let mut profile = Profile::isolated(root.path().join("profile"), "relay:1").unwrap();
+        profile.set_server("relay:1", "").unwrap();
         let mut cache = HashMap::new();
         let start = |_: &Profile, server: &str| Ok(Arc::new(server.to_owned()));
         let first = links(&profile, &mut cache, start);
         let before = first[0].1.as_ref().unwrap().clone();
 
-        let original = profile.relays[0].clone();
+        let original = profile.relays.iter().find(|r| r.server == profile.server).unwrap().clone();
         let updated = original
             .clone()
             .with_relay_token("new-secret")
