@@ -2,10 +2,11 @@
 use airhand_proto::session::{InputEvent, MouseButton};
 use gpui_kit::{Keystroke, Modifiers, MouseButton as GpuiButton, NavigationDirection, ScrollDelta};
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 pub mod mapping;
-#[cfg(any(windows, target_os = "macos"))]
 mod shortcuts;
 #[cfg(windows)]
 mod windows;
@@ -30,16 +31,14 @@ pub struct Keyboard {
     // A terminal has no protocol key-up. Only repeat a press that actually
     // wrote to the PTY, not a local action whose shortcut has since changed.
     terminal_press: Option<(String, Modifiers)>,
-    #[cfg(any(windows, target_os = "macos"))]
     forwarding: shortcuts::Forwarding,
+    #[cfg(target_os = "linux")]
+    shortcut_display: linux::Display,
 }
 
 impl Keyboard {
     pub fn locked(&self) -> bool {
-        #[cfg(any(windows, target_os = "macos"))]
-        return matches!(self.forwarding, shortcuts::Forwarding::Active(_));
-        #[cfg(target_os = "linux")]
-        false
+        matches!(self.forwarding, shortcuts::Forwarding::Active(_))
     }
 
     pub fn pressed(&self) -> bool {
@@ -142,6 +141,14 @@ impl Keyboard {
     ) -> Vec<InputEvent> {
         let mut events = self.raw_shortcuts(options);
         filter_platform(&mut mods, self.locked());
+        // On Linux the compositor can consume Super+Left but still send
+        // GPUI both edges of Super. Forwarding that orphan tap opens the
+        // remote Start menu. Outside a confirmed grab, wait for an actual
+        // key event (which carries its own modifiers) before pressing it.
+        #[cfg(target_os = "linux")]
+        if !self.mods.platform && (!self.locked() || self.shortcut_pending()) {
+            mods.platform = false;
+        }
         events.extend(self.modifiers(mods, options.swap));
         if let (Some(old), Some(on)) = (self.caps_lock, options.caps_lock)
             && old != on
@@ -161,7 +168,6 @@ impl Keyboard {
             .translate(events, options, self.swap_for_chord)
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
     pub fn shortcuts(&mut self, options: KeyOptions) -> Vec<InputEvent> {
         let events = self.raw_shortcuts(options);
         self.translate(events, options)
@@ -290,7 +296,8 @@ impl Keyboard {
         // A display change also releases held keys. It is not a click or a
         // focus change and must not undo the user's Esc pause.
         *self = Self {
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(target_os = "linux")]
+            shortcut_display: std::mem::take(&mut self.shortcut_display),
             forwarding: match std::mem::take(&mut self.forwarding) {
                 s @ (shortcuts::Forwarding::Paused | shortcuts::Forwarding::Unavailable) => s,
                 _ => shortcuts::Forwarding::Ready,
@@ -781,6 +788,34 @@ mod tests {
         );
         assert!(!keyboard.pressed());
         assert!(!keyboard.locked());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn compositor_owned_shortcut_does_not_tap_remote_super() {
+        let mut keyboard = Keyboard::default();
+        let options = KeyOptions::default();
+        let win = Modifiers::command();
+        let none = Modifiers::none();
+        assert!(keyboard.modifiers_changed(win, options).is_empty());
+        assert!(keyboard.modifiers_changed(none, options).is_empty());
+        // A complete chord actually delivered by the desktop still works.
+        let mut key = Keystroke::parse("left").unwrap();
+        key.modifiers = win;
+        assert!(keyboard.modifiers_changed(win, options).is_empty());
+        assert_eq!(
+            keyboard.key_event(&key, true, false, options),
+            [edge("MetaLeft", true), edge("ArrowLeft", true)]
+        );
+        assert_eq!(
+            keyboard.key_event(&key, false, false, options),
+            [edge("ArrowLeft", false)]
+        );
+        assert_eq!(
+            keyboard.modifiers_changed(none, options),
+            [edge("MetaLeft", false)]
+        );
+        assert!(!keyboard.pressed());
     }
 
     #[test]
