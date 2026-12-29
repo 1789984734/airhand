@@ -725,25 +725,8 @@ jobs:
           | macOS 13+ (Apple silicon, including M4) | $(link "Airhand_${v}_macos-arm64.dmg") |
           | Android 7+ (arm64-v8a) | $(link "Airhand_${v}_android.apk") |
 
-          - **Android TV / Google TV**: the same APK; sideload it (e.g. \`adb install\`) and it shows up in the TV's launcher. View only, operated entirely with the remote
-          - **Linux**: \`sudo apt install ./Airhand_${v}_linux-x64.deb\` (pulls in graphics, audio and GStreamer dependencies)
-          - **iOS**: the IPA has no real signature; re-sign it (Sideloadly, AltStore or your own certificate) before installing
-          - **Relay server**: data defaults to the adjacent \`data/\` directory. Linux builds need glibc 2.31+.
-          - Checksums: $(link SHA256SUMS.txt)
-
-          ## Docker images
-
-          linux/amd64 and linux/arm64. Stable releases also update the \`latest\` tag.
-
-          | | Image |
-          |---|---|
-          | Relay server | \`$REGISTRY/airhand-server:$v\` |
-          | Web console | \`$REGISTRY/airhand-web:$v\` |
-
-          Compose uses \`./data:/data\` beside each service's Compose file. If you used a custom directory in \`.env\`, put that path on the left of the mount before running \`docker compose pull && docker compose up -d\` for each service.
-
           - **macOS**: quit Airhand and drag Airhand.app into Applications, replacing the app if prompted. The app is signed with a fixed self-signed certificate, not notarized. If macOS refuses to open it ("damaged" / "can't be verified"), run this once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`
-          - **Android**: arm64-v8a phones, tablets and Android TV / Google TV; sideload the APK (e.g. \`adb install\`). View only, operated entirely with the remote
+          - **Android TV / Google TV**: the same APK; sideload it (e.g. \`adb install\`) and it shows up in the TV's launcher. View only, operated entirely with the remote
           - Checksums: $(link SHA256SUMS.txt)
 
           EOF

@@ -47,7 +47,8 @@ git rebase <新稳定tag>
 - 当前证书有效期至 2027 年 12 月 22 日。每次发布必须使用同一证书和私钥；换证书会改变 designated requirement，需要重新授予一次 macOS 隐私权限。
 - 不得把签名身份改回 ad-hoc，也不得为不同发布随意更换证书、bundle ID 或更新公钥。
 - GitHub Actions 必需变量 `AIRHAND_SERVER`、`AIRHAND_SERVER_FP`，以及签名 Secrets `AIRHAND_MACOS_CERTIFICATE_BASE64`、`AIRHAND_MACOS_CERTIFICATE_PASSWORD`。
-- 发布包的中转服务器默认值必须始终跟随上游官方同版本发布包。跟随新稳定标签时，从对应上游官方包核对并同步 `AIRHAND_SERVER` 和 `AIRHAND_SERVER_FP`。
+- 发布包的中转服务器默认值必须始终跟随上游官方同版本发布包。跟随新稳定标签时，从对应上游官方包核对并同步 `AIRHAND_SERVER` 和 `AIRHAND_SERVER_FP`（上游 `v0.6.0-rc.1` 官方包核对值为 `39.105.40.56:4433` 与指纹 `5c1e5ad85089bfa938b8b7f5008076c42ad6dfe3aee5e623300ef93d0efa8fbe`）。
+- 发布标签只用 `release.yml` 接受的 `vX.Y.Z` 或 `vX.Y.Z-rc.N`（Android `versionCode` 要求 `rc.N` 的 N 在 `1..98`），且不得复用上游已占用的同名标签（例如基线已是上游 `v0.6.0-rc.1` 时，个人预发布用 `v0.6.0-rc.2`，避免以后 `git fetch upstream --tags` 撞标签）。推送该标签即触发 `Release` 工作流构建三平台并自动发布 Pre-release Release。
 - 严禁把用户的自部署服务器地址或指纹写入公开 fork 的变量、Secrets、代码、文档、Actions 日志、Release 或安装包；自部署服务器只能由用户在各端本机设置中配置。
 - `AIRHAND_RELAY_TOKEN` 同样是私有秘密。真实值只能放服务器权限 600 的私有 `.env` 和用户各端本机配置，禁止进入公开 fork、Actions、Release、日志、调试输出或构建默认值；文档和测试只使用占位值。
 - 个人版发布只构建 Windows 11 x64、macOS Apple Silicon arm64（包括 M4）和 Android arm64-v8a。Android 通过 `AIRHAND_ABIS=arm64-v8a` 限定 ABI；其他发布任务只在上游 `sqlpxc/airhand` 启用，Publish 不依赖或发布它们。
