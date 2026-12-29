@@ -182,3 +182,18 @@ test("对方 Mac 缺少权限：按缺少的是哪一项说明", () => {
     setLang(before);
   }
 });
+
+test("防窥文案区分 Mac 本机键鼠与 Windows USB HID", () => {
+  const before = getLang();
+  try {
+    for (const lang of ["zh", "en"] as const) {
+      setLang(lang);
+      assert.notEqual(t("privacy.screenOnlyMac"), t("privacy.screenOnly"));
+      assert.notEqual(t("privacy.offMac"), t("privacy.off"));
+      assert.match(t("privacy.screenOnly"), /USB HID/);
+      assert.doesNotMatch(t("privacy.screenOnlyMac"), /USB HID/);
+    }
+  } finally {
+    setLang(before);
+  }
+});
